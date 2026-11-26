@@ -33,7 +33,8 @@ export default async function Page({
 
   await healExpiredLeads(supabase);
 
-  const tab: LeadTab = params.tab === "pool" || params.tab === "all" || params.tab === "quoted" ? params.tab : "mine";
+  const tab: LeadTab =
+    params.tab === "pool" || params.tab === "all" || params.tab === "quoted" || params.tab === "spam" ? params.tab : "mine";
   const q = params.q?.trim() || "";
   const page = Math.max(1, Number(params.page) || 1);
   const from = (page - 1) * PAGE_SIZE;
@@ -52,12 +53,18 @@ export default async function Page({
   // quote from it — app/(staff)/quotes/new/actions.ts) is excluded from
   // "mine" and given its own "Quoted" tab instead, so a lead already turned
   // into a quote doesn't sit mixed in with ones still needing work.
+  // Spam (0117) lives only in its own tab — RLS already limits a plain
+  // sales user to spam leads that were theirs; a manager sees all of it.
   if (tab === "mine") {
-    listQuery = listQuery.eq("assigned_user_id", profile.id).not("status", "in", "(closed,converted)");
+    listQuery = listQuery.eq("assigned_user_id", profile.id).not("status", "in", "(closed,converted,spam,duplicate)");
   } else if (tab === "pool") {
     listQuery = listQuery.eq("status", "open_pool");
   } else if (tab === "quoted") {
     listQuery = listQuery.eq("assigned_user_id", profile.id).eq("status", "converted");
+  } else if (tab === "spam") {
+    listQuery = listQuery.eq("status", "spam");
+  } else {
+    listQuery = listQuery.neq("status", "spam");
   }
   if (q) {
     listQuery = listQuery.or(`pickup_text.ilike.%${q}%,destination_text.ilike.%${q}%,notes.ilike.%${q}%`);
@@ -78,6 +85,7 @@ export default async function Page({
     { data: countRows },
     { data: openEnquiries },
     { count: openQuotesCount },
+    { count: spamCount },
     canAddEnquiry,
     canClaim,
     canRelease,
@@ -99,6 +107,7 @@ export default async function Page({
       .select("id, enquiries!inner(assigned_user_id)", { count: "exact", head: true })
       .in("status", ["sent", "viewed"])
       .eq("enquiries.assigned_user_id", profile.id),
+    supabase.from("leads").select("id", { count: "exact", head: true }).eq("status", "spam"),
     hasPermission(profile, PERMISSIONS.ENQUIRIES_ADD),
     hasPermission(profile, PERMISSIONS.ENQUIRIES_CLAIM_OPEN_LEADS),
     hasPermission(profile, PERMISSIONS.ENQUIRIES_RETURN_TO_POOL),
@@ -109,12 +118,26 @@ export default async function Page({
   ]);
 
   const rows = countRows ?? [];
-  const mineCount = rows.filter((r) => r.assigned_user_id === profile.id && r.status !== "closed" && r.status !== "converted").length;
+  const mineCount = rows.filter(
+    (r) => r.assigned_user_id === profile.id && !["closed", "converted", "spam", "duplicate"].includes(r.status),
+  ).length;
   const poolCount = rows.filter((r) => r.status === "open_pool").length;
   const quotedCount = rows.filter((r) => r.assigned_user_id === profile.id && r.status === "converted").length;
 
   const quotesAwaitingResponse = openQuotesCount ?? 0;
   const assignableUsers = canAssign ? await getAssignableSalesUsers(supabase) : [];
+
+  // Managers manage blocked senders from the Spam tab. Error-tolerant: the
+  // table only exists once 0117 is applied.
+  const blockedSenders =
+    tab === "spam" && canAssign
+      ? ((
+          await supabase
+            .from("lead_spam_senders")
+            .select("id, kind, value, blocked_count, last_blocked_at, created_at")
+            .order("created_at", { ascending: false })
+        ).data ?? [])
+      : [];
 
   // A lead the AI Auto-Quote sweep converted has no assigned_user_id (it
   // was released to the pool before being quoted, see lib/aiAutoQuote.ts) —
@@ -142,6 +165,8 @@ export default async function Page({
       mineCount={mineCount}
       poolCount={poolCount}
       quotedCount={quotedCount}
+      spamCount={spamCount ?? 0}
+      blockedSenders={blockedSenders}
       page={page}
       pageSize={PAGE_SIZE}
       total={count ?? 0}

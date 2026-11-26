@@ -212,6 +212,18 @@ export interface UserRegion {
   created_at: string;
 }
 
+/** A blocked lead sender (0117) — future leads from this email address / domain are saved straight into the Spam folder. value is lower-case. */
+export interface LeadSpamSender {
+  id: string;
+  tenant_id: string;
+  kind: "email" | "domain";
+  value: string;
+  created_by: string | null;
+  created_at: string;
+  blocked_count: number;
+  last_blocked_at: string | null;
+}
+
 export interface Territory {
   id: string;
   tenant_id: string;
@@ -1304,6 +1316,7 @@ export interface Database {
       profiles: Table<Profile>;
       user_brands: Table<UserBrand>;
       user_regions: Table<UserRegion>;
+      lead_spam_senders: Table<LeadSpamSender>;
       territories: Table<Territory>;
       user_territories: Table<UserTerritory>;
       audit_log: Table<AuditLogEntry>;

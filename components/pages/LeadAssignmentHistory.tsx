@@ -62,6 +62,13 @@ function describe(e: LeadAssignmentEvent): string {
       return `${actor} approved card payment for quote ${e.new_value?.quoteNumber ?? ""} (£${(e.new_value?.amountGbp ?? 0).toFixed(2)})${e.new_value?.note ? ` — ${e.new_value.note}` : ""}`;
     case "card_payment_override_rejected":
       return `${actor} rejected the card payment request for quote ${e.new_value?.quoteNumber ?? ""} (£${(e.new_value?.amountGbp ?? 0).toFixed(2)})${e.new_value?.note ? ` — ${e.new_value.note}` : ""}`;
+    case "lead_marked_spam": {
+      const v = e.new_value as unknown as { reason?: string; cancelledQuotes?: string[] } | null;
+      const cancelled = v?.cancelledQuotes?.length ? ` — cancelled ${v.cancelledQuotes.join(", ")}` : "";
+      return `${actor} marked this lead as spam${v?.reason && v.reason !== "Marked by staff" ? ` (${v.reason})` : ""}${cancelled}`;
+    }
+    case "lead_unmarked_spam":
+      return `${actor} restored this lead from Spam`;
     default:
       return `${actor} updated this lead's ownership`;
   }

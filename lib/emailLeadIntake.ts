@@ -11,6 +11,7 @@ import { resolveCustomerId, notifyIfAutoAssigned } from "./leadIntake";
 import { formatDateAndTime } from "./formatDate";
 import { instantAutoQuoteNewLead } from "./aiAutoQuote";
 import { leadGeoFields } from "@/lib/geoLocate";
+import { findBlockedSender, blockedLeadFields } from "@/lib/leadSpam";
 
 type Admin = SupabaseClient<Database>;
 
@@ -322,6 +323,9 @@ async function processMessage(
   const duplicateLeadId = await findRecentDuplicateLead(admin, tenantId, customerId, extraction);
   if (duplicateLeadId) return { decision: "discarded_duplicate", leadId: duplicateLeadId, detail: `Matches existing lead ${duplicateLeadId}` };
 
+  // Blocked sender (Leads -> Spam): keep the lead for the record, but straight in Spam.
+  const blockedSender = await findBlockedSender(admin, tenantId, email);
+
   const { data: lead, error: leadError } = await admin
     .from("leads")
     .insert({
@@ -329,6 +333,7 @@ async function processMessage(
       brand_id: brand.id,
       source: "email",
       status: "new",
+      ...blockedLeadFields(blockedSender),
       customer_id: customerId,
       pickup_text: extraction.pickup,
       destination_text: extraction.destination,

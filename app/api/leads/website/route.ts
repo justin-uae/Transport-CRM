@@ -6,6 +6,7 @@ import { recordAudit } from "@/lib/audit";
 import { resolveCustomerId, notifyIfAutoAssigned } from "@/lib/leadIntake";
 import { formatDateAndTime } from "@/lib/formatDate";
 import { leadGeoFields } from "@/lib/geoLocate";
+import { findBlockedSender, blockedLeadFields } from "@/lib/leadSpam";
 
 // Public website intake (Part 22). Authenticated by a per-brand shared
 // secret (brands.webhook_secret) rather than a Supabase session — the
@@ -131,6 +132,11 @@ async function handleContactSubmission(json: unknown) {
         .maybeSingle()
     : { data: null };
 
+  // A blocked sender (Leads -> Spam) is saved straight into Spam — no
+  // routing, notification or auto-quote — but still answered 201 so the
+  // sender can't tell they've been filtered.
+  const blockedSender = await findBlockedSender(admin, brand.tenant_id, body.email);
+
   const { data: lead, error: leadError } = await admin
     .from("leads")
     .insert({
@@ -138,6 +144,7 @@ async function handleContactSubmission(json: unknown) {
       brand_id: brand.id,
       source: "website_contact",
       status: possibleDuplicate ? "duplicate" : "new",
+      ...blockedLeadFields(blockedSender),
       customer_id: customerId,
       travel_date: body.travelDate ?? null,
       pickup_time: body.pickupTime ?? null,
@@ -211,6 +218,8 @@ async function handleQuoteSubmission(json: unknown) {
     .limit(1)
     .maybeSingle();
 
+  const blockedSender = await findBlockedSender(admin, brand.tenant_id, body.email);
+
   const { data: lead, error: leadError } = await admin
     .from("leads")
     .insert({
@@ -218,6 +227,7 @@ async function handleQuoteSubmission(json: unknown) {
       brand_id: brand.id,
       source: "website",
       status: possibleDuplicate ? "duplicate" : "new",
+      ...blockedLeadFields(blockedSender),
       customer_id: customerId,
       pickup_text: body.pickup,
       destination_text: body.destination,

@@ -3,7 +3,9 @@
 import { Fragment, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Wand2 } from "lucide-react";
+import { Wand2, Ban } from "lucide-react";
+import { MarkSpamModal } from "@/components/ui/MarkSpamModal";
+import { NotSpamButton } from "@/components/ui/LeadSpamParts";
 import { PageHead } from "@/components/ui/PageHead";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { BackLink } from "@/components/ui/BackLink";
@@ -218,6 +220,11 @@ export function LeadDetailPage({
   }
 
   const isOwnActiveLead = lead.assigned_user_id === currentUserId && lead.status !== "converted" && lead.status !== "closed";
+  // Spam (spamActions.ts): owner, anyone who could claim it from the pool, or a manager.
+  const [spamOpen, setSpamOpen] = useState(false);
+  const canSpam =
+    lead.status !== "spam" && (canAssign || lead.assigned_user_id === currentUserId || (lead.status === "open_pool" && canClaim));
+  const canRestore = lead.status === "spam" && (canAssign || lead.assigned_user_id === currentUserId);
   const showCustomerFields = (canEditCustomer || isOwnActiveLead) && !!lead.customers;
 
   const isGeneralEnquiry = !lead.pickup_text && !lead.destination_text;
@@ -564,7 +571,32 @@ export function LeadDetailPage({
                 Release to open pool
               </button>
             )}
+            {canSpam && (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => setSpamOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-5 py-2.5 text-sm font-bold text-red-600 hover:bg-red-50 disabled:opacity-60"
+              >
+                <Ban size={14} />
+                Mark as spam
+              </button>
+            )}
+            {canRestore && (
+              <NotSpamButton
+                leadId={lead.id}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 px-5 py-2.5 text-sm font-bold text-emerald-700 disabled:opacity-60"
+              />
+            )}
           </div>
+          {spamOpen && (
+            <MarkSpamModal
+              leads={[{ id: lead.id, label: lead.customers?.company_name || lead.customers?.contact_name || "Unnamed lead", email: lead.customers?.email ?? null }]}
+              canBlock={canAssign}
+              onClose={() => setSpamOpen(false)}
+              onDone={() => router.refresh()}
+            />
+          )}
 
           <LeadAssignmentHistory events={assignmentEvents} />
           <LeadEditHistory edits={edits} />

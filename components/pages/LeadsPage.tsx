@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
-import { UserCheck, UserPlus, FileText, TrendingUp, Loader2 } from "lucide-react";
+import { UserCheck, UserPlus, FileText, TrendingUp, Loader2, Ban } from "lucide-react";
 import { Panel } from "@/components/ui/Panel";
 import { Kpi } from "@/components/ui/Kpi";
 import { JourneyCell } from "@/components/ui/JourneyCell";
@@ -18,13 +18,15 @@ import { NewLeadMenu } from "@/components/ui/NewLeadMenu";
 import { PageGuide } from "@/components/ui/PageGuide";
 import { WhatsAppLink } from "@/components/ui/WhatsAppLink";
 import { LeadsDiagram } from "@/components/ui/guide-diagrams/LeadsDiagram";
+import { MarkSpamModal, type SpamCandidate } from "@/components/ui/MarkSpamModal";
+import { NotSpamButton, BlockedSendersPanel, type BlockedSender } from "@/components/ui/LeadSpamParts";
 import { claimLeadAction, createEnquiryFromLeadAction, releaseLeadAction, assignLeadAction } from "@/app/(staff)/leads/actions";
 import { formatDate, formatTimeOnly } from "@/lib/formatDate";
 import { SOURCE_LABEL } from "@/lib/leadSource";
 import type { LeadSource, LeadStatus } from "@/lib/supabase/database.types";
 import type { AssignableUser } from "@/components/pages/LeadDetailPage";
 
-export type LeadTab = "mine" | "pool" | "all" | "quoted";
+export type LeadTab = "mine" | "pool" | "all" | "quoted" | "spam";
 
 const SORT_OPTIONS = [
   { value: "created_desc", label: "Newest created" },
@@ -133,6 +135,8 @@ export function LeadsPage({
   mineCount,
   poolCount,
   quotedCount,
+  spamCount,
+  blockedSenders,
   page,
   pageSize,
   total,
@@ -151,6 +155,8 @@ export function LeadsPage({
   mineCount: number;
   poolCount: number;
   quotedCount: number;
+  spamCount: number;
+  blockedSenders: BlockedSender[];
   page: number;
   pageSize: number;
   total: number;
@@ -172,6 +178,9 @@ export function LeadsPage({
   // reads as unresponsive/"not clickable" rather than "loading."
   const [navPending, startNavTransition] = useTransition();
   const [pendingTab, setPendingTab] = useState<LeadTab | null>(null);
+  // Spam: leads ticked for a bulk "Mark as spam", and the leads the confirm modal is open for.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [spamTargets, setSpamTargets] = useState<SpamCandidate[] | null>(null);
 
   function tabHref(t: LeadTab) {
     const params = new URLSearchParams(searchParams.toString());
@@ -284,6 +293,26 @@ export function LeadsPage({
     });
   }
 
+  /** Mirrors markLeadsSpamAction's check: managers, the lead's owner, or anyone who could claim it from the pool. */
+  const canSpam = (l: LeadRow) =>
+    l.status !== "spam" && (canAssign || l.assigned_user_id === currentUserId || (l.status === "open_pool" && canClaim));
+  const canRestore = (l: LeadRow) => l.status === "spam" && (canAssign || l.assigned_user_id === currentUserId);
+  const spamCandidate = (l: LeadRow): SpamCandidate => ({
+    id: l.id,
+    label: l.customers?.company_name || l.customers?.contact_name || "Unnamed lead",
+    email: l.customers?.email ?? null,
+  });
+  const selectable = leads.filter(canSpam);
+  const allSelected = selectable.length > 0 && selectable.every((l) => selected.has(l.id));
+  function toggleSelected(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   const isOwnActiveLead = (l: LeadRow) =>
     l.assigned_user_id === currentUserId && l.status !== "converted" && l.status !== "closed";
 
@@ -334,6 +363,7 @@ export function LeadsPage({
                   bullets: true,
                   body: [
                     "New / Assigned / Open pool / Contacted / Converted / Closed / Spam / Duplicate track where a lead is in its lifecycle.",
+                    "Spam — the Spam button (or tick several rows and use Mark as spam) moves junk leads into the Spam tab and cancels any unaccepted quote sent from them. Managers can also block the sender, so their future leads land in Spam automatically. Not spam puts a lead back.",
                     "\"My new leads\" and \"Open pool\" count leads waiting for action; \"My open enquiries\" counts quotes you've started but not closed; \"Quotes awaiting response\" flags ones sitting with the customer.",
                     "A red HIGH badge marks a priority enquiry — follow those up first.",
                   ],
@@ -368,7 +398,7 @@ export function LeadsPage({
       <Panel>
         <div className="flex flex-col gap-3 border-b pb-4 md:flex-row md:items-center">
           <div className="flex gap-2">
-            {(["mine", "quoted", "pool", "all"] as const)
+            {(["mine", "quoted", "pool", "all", "spam"] as const)
               .filter((t) => t !== "all" || canViewAll)
               .map((t) => (
                 <button
@@ -382,13 +412,41 @@ export function LeadsPage({
                   }
                 >
                   {navPending && pendingTab === t && <Loader2 size={14} className="animate-spin" />}
-                  {t === "mine" ? "My Leads" : t === "quoted" ? "Quoted" : t === "pool" ? "Open Pool" : "All"}
+                  {t === "mine" ? "My Leads" : t === "quoted" ? "Quoted" : t === "pool" ? "Open Pool" : t === "all" ? "All" : "Spam"}
+                  {t === "spam" && spamCount > 0 && (
+                    <span className={"rounded-full px-1.5 text-[10px] " + (tab === t ? "bg-white/25" : "bg-slate-200")}>{spamCount}</span>
+                  )}
                 </button>
               ))}
           </div>
           <SearchInput placeholder="Search leads…" />
           <SortSelect options={SORT_OPTIONS} />
         </div>
+        {tab === "spam" && (
+          <div className="space-y-3 pt-4">
+            <p className="text-xs text-slate-500">
+              Leads marked as spam, plus leads from blocked senders. They never reach anyone&apos;s list, aren&apos;t routed and aren&apos;t
+              auto-quoted. Use <b>Not spam</b> to put one back.
+            </p>
+            {canAssign && <BlockedSendersPanel senders={blockedSenders} />}
+          </div>
+        )}
+        {selected.size > 0 && (
+          <div className="sticky top-0 z-10 mt-3 flex flex-wrap items-center gap-3 rounded-xl bg-slate-900 px-4 py-2.5 text-sm text-white">
+            <b>{selected.size} selected</b>
+            <button
+              type="button"
+              onClick={() => setSpamTargets(leads.filter((l) => selected.has(l.id)).map(spamCandidate))}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-500 px-3 py-1.5 text-xs font-bold"
+            >
+              <Ban size={13} />
+              Mark as spam
+            </button>
+            <button type="button" onClick={() => setSelected(new Set())} className="text-xs font-bold text-slate-300 hover:text-white">
+              Clear
+            </button>
+          </div>
+        )}
         <div className={"transition-opacity" + (navPending ? " pointer-events-none opacity-50" : "")}>
         <div className="space-y-3 py-4 sm:hidden">
           {leads.map((l) => (
@@ -440,7 +498,7 @@ export function LeadsPage({
                     {l.status === "open_pool" ? "Accept" : "View"}
                   </button>
                 )}
-                {canAssign && (
+                {canAssign && l.status !== "spam" && (
                   <button
                     disabled={pending}
                     onClick={(e) => {
@@ -452,6 +510,24 @@ export function LeadsPage({
                     Assign
                   </button>
                 )}
+                {canSpam(l) && (
+                  <button
+                    disabled={pending}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSpamTargets([spamCandidate(l)]);
+                    }}
+                    className="rounded-xl border border-red-200 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-60"
+                  >
+                    Spam
+                  </button>
+                )}
+                {canRestore(l) && (
+                  <NotSpamButton
+                    leadId={l.id}
+                    className="flex-1 rounded-xl border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-700 disabled:opacity-60"
+                  />
+                )}
               </div>
             </div>
           ))}
@@ -461,6 +537,17 @@ export function LeadsPage({
           <table className="w-full min-w-[900px] text-sm">
             <thead className="text-left text-xs uppercase text-slate-400">
               <tr>
+                <th className="w-8 py-4">
+                  {selectable.length > 0 && (
+                    <input
+                      type="checkbox"
+                      aria-label="Select all leads on this page"
+                      checked={allSelected}
+                      onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((l) => l.id)))}
+                      className="h-4 w-4"
+                    />
+                  )}
+                </th>
                 <th className="py-4">Customer</th>
                 <th>Journey</th>
                 <th>Source</th>
@@ -475,8 +562,23 @@ export function LeadsPage({
                 <tr
                   key={l.id}
                   onClick={() => viewLead(l)}
-                  className={"cursor-pointer border-t hover:bg-orange-50/30" + (l.status === "expired" ? " bg-red-100/70" : "")}
+                  className={
+                    "cursor-pointer border-t hover:bg-orange-50/30" +
+                    (l.status === "expired" ? " bg-red-100/70" : "") +
+                    (selected.has(l.id) ? " bg-orange-50/60" : "")
+                  }
                 >
+                  <td className="py-4" onClick={(e) => e.stopPropagation()}>
+                    {canSpam(l) && (
+                      <input
+                        type="checkbox"
+                        aria-label="Select lead"
+                        checked={selected.has(l.id)}
+                        onChange={() => toggleSelected(l.id)}
+                        className="h-4 w-4"
+                      />
+                    )}
+                  </td>
                   <td className={"max-w-[220px] py-4 font-bold" + (l.status === "expired" ? " border-l-4 border-l-red-500 pl-3" : "")}>
                     <div className="flex items-center gap-2">
                       <span
@@ -531,7 +633,7 @@ export function LeadsPage({
                           View
                         </Link>
                       )}
-                      {canAssign && (
+                      {canAssign && l.status !== "spam" && (
                         <button
                           disabled={pending}
                           onClick={() => openAssign(l)}
@@ -540,14 +642,26 @@ export function LeadsPage({
                           Assign
                         </button>
                       )}
+                      {canSpam(l) && (
+                        <button
+                          disabled={pending}
+                          onClick={() => setSpamTargets([spamCandidate(l)])}
+                          title="Move this lead to the Spam folder"
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-red-200 px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50 disabled:opacity-60"
+                        >
+                          <Ban size={12} />
+                          Spam
+                        </button>
+                      )}
+                      {canRestore(l) && <NotSpamButton leadId={l.id} />}
                     </div>
                   </td>
                 </tr>
               ))}
               {leads.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
-                    No leads here yet.
+                  <td colSpan={8} className="py-8 text-center text-sm text-slate-500">
+                    {tab === "spam" ? "Spam folder is empty." : "No leads here yet."}
                   </td>
                 </tr>
               )}
@@ -639,6 +753,21 @@ export function LeadsPage({
                 : undefined
           }
         >
+          {canSpam(detailLead) && (
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                const target = spamCandidate(detailLead);
+                setDetailLead(null);
+                setSpamTargets([target]);
+              }}
+              className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-bold text-red-600 disabled:opacity-60"
+            >
+              <Ban size={14} />
+              Mark as spam
+            </button>
+          )}
           {isOwnActiveLead(detailLead) && canRelease && (
             <button
               type="button"
@@ -650,6 +779,18 @@ export function LeadsPage({
             </button>
           )}
         </ConfirmDetailModal>
+      )}
+
+      {spamTargets && (
+        <MarkSpamModal
+          leads={spamTargets}
+          canBlock={canAssign}
+          onClose={() => setSpamTargets(null)}
+          onDone={() => {
+            setSelected(new Set());
+            router.refresh();
+          }}
+        />
       )}
 
       {assignLead && (
