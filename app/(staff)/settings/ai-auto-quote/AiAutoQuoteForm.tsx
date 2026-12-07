@@ -105,10 +105,10 @@ export function AiAutoQuoteForm({
 
       <div>
         <label className="block text-sm font-bold" htmlFor="ai-auto-quote-markup-percent">
-          Price increase on AI-priced quotes (%)
+          Markup on AI supplier cost (%)
         </label>
         <p className="mt-1 text-xs text-slate-500">
-          Added on top of whatever Global Bus AI itself prices, before the quote is saved and sent. 0 = no change. Shown on the lead&rsquo;s own timeline whenever it&rsquo;s used.
+          Selling price = the supplier cost Global Bus AI estimates + this percentage (e.g. cost 1,000 at 20% = sells at 1,200). 0 = keep the AI&rsquo;s own selling price. Shown on the lead&rsquo;s own timeline whenever it&rsquo;s used.
         </p>
         <input
           id="ai-auto-quote-markup-percent"

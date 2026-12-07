@@ -26,7 +26,7 @@ export interface Tenant {
   website_auto_quote_enabled: boolean;
   email_auto_quote_enabled: boolean;
   manual_auto_quote_enabled: boolean;
-  /** Every quote AI prices and sends on its own (createAndSendQuote, any trigger) has its selling price increased by this percentage before it's saved/sent — Master-Admin-only (Settings → AI Assistant). Default 0 (no change). See 0101_ai_auto_quote_markup.sql. */
+  /** Markup on the AI supplier cost: when > 0, every quote AI prices and sends on its own (createAndSendQuote, any trigger) gets selling price = supplier_estimated_cost × (1 + this/100). 0 keeps the AI's own selling price. Master-Admin-only (Settings → AI Auto-Quote). See 0101_ai_auto_quote_markup.sql. */
   ai_auto_quote_markup_percent: number;
   /** ISO currency every AI-priced quote is created in (Settings -> AI Assistant). Default USD — 0109_ai_quote_currency.sql. */
   ai_quote_currency: string;

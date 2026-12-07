@@ -12,10 +12,13 @@ export interface LeadAssignmentEvent {
     assignedToName?: string;
     quoteNumber?: string;
     aiModel?: { provider: string; model: string } | null;
-    /** Settings -> AI Assistant's price-increase percentage, applied on top of whatever the AI itself priced — only present (and only non-zero) on the three ai_quote_created_* actions, see createAndSendQuote (lib/aiAutoQuote.ts). */
+    /** Settings -> AI Auto-Quote's price-increase percentage — only present (and only non-zero) on the ai_quote_created_* actions, see createAndSendQuote (lib/aiAutoQuote.ts). */
     markupPercent?: number;
+    /** "supplier_cost" = selling price was built as supplier cost + markup%. Absent on older events, where the markup was added on top of the AI's own selling price. */
+    markupBase?: "supplier_cost";
     currency?: string;
     sellingPrice?: number;
+    supplierEstimatedCost?: number;
     basePriceBeforeMarkup?: number;
     /** card_payment_override_* actions only — see requestCardPaymentOverrideAction/decideCardPaymentOverrideAction. */
     amountGbp?: number;
@@ -25,10 +28,15 @@ export interface LeadAssignmentEvent {
   actor: { full_name: string } | null;
 }
 
-/** " (12% AI markup applied — USD 892.50 -> USD 999.60)" — empty string when no markup was configured at the time this quote was created, so older/unmarked-up quotes read exactly as before. */
+/** " (20% markup on supplier cost — USD 1000.00 -> USD 1200.00)" — empty string when no markup was configured at the time this quote was created. Older events (before the markup moved to supplier cost) keep their original wording. */
 function markupNote(newValue: LeadAssignmentEvent["new_value"]): string {
   if (!newValue?.markupPercent) return "";
   const { currency = "", basePriceBeforeMarkup: base, sellingPrice: final } = newValue;
+  if (newValue.markupBase === "supplier_cost") {
+    const cost = newValue.supplierEstimatedCost;
+    if (cost == null || final == null) return ` (${newValue.markupPercent}% markup on supplier cost)`;
+    return ` (${newValue.markupPercent}% markup on supplier cost — ${currency} ${cost.toFixed(2)} → ${currency} ${final.toFixed(2)})`;
+  }
   if (base == null || final == null) return ` (${newValue.markupPercent}% AI markup applied)`;
   return ` (${newValue.markupPercent}% AI markup applied — ${currency} ${base.toFixed(2)} → ${currency} ${final.toFixed(2)})`;
 }

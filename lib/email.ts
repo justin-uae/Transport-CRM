@@ -23,6 +23,15 @@ function getTransporter() {
   if (!SMTP_HOST || !SMTP_PORT || !SMTP_USER || !SMTP_PASS) {
     throw new Error("SMTP is not configured (SMTP_HOST/PORT/USER/PASS) — email was not sent.");
   }
+  // Hard rule: every CRM email goes out via SendGrid. If SMTP_HOST was ever
+  // pointed at another server (e.g. the web host's mail server), refuse to
+  // send rather than silently bypass SendGrid's deliverability, bounce
+  // handling and suppression list.
+  if (SMTP_HOST.trim().toLowerCase() !== "smtp.sendgrid.net") {
+    throw new Error(
+      `SMTP_HOST is "${SMTP_HOST}" — all CRM email must go through SendGrid (smtp.sendgrid.net). Email was not sent.`
+    );
+  }
   const port = Number(SMTP_PORT);
   return nodemailer.createTransport({
     host: SMTP_HOST,

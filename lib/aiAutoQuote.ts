@@ -400,18 +400,20 @@ export async function createAndSendQuote(
   const pricing = await estimatePricing(lead, brand.name, aiModel, { realDistanceKm, realDurationMinutes, currency: currencyRow?.ai_quote_currency ?? "USD" });
   const currency = pricing.currency;
 
-  // Settings -> AI Assistant's "price increase" — applied on top of
-  // whatever the AI itself priced, after its own floor/margin guard has
-  // already run (estimatePricing above), so this is always the last word on
-  // the final number. basePriceBeforeMarkup is kept only for the audit
-  // trail (recordAudit below) — every downstream use of pricing.selling_price
-  // (quote_versions, the customer email/WhatsApp, etc.) reads the
-  // already-marked-up figure, so nothing past this point needs its own copy.
+  // Settings -> AI Auto-Quote's "price increase" — when set (> 0), the
+  // selling price is rebuilt from the AI's supplier cost:
+  //   selling_price = supplier_estimated_cost × (1 + markup% / 100)
+  // replacing the AI's own selling-price guess entirely (e.g. cost 1000 at
+  // 20% -> sells at 1200). 0 keeps the AI's own selling price untouched.
+  // basePriceBeforeMarkup (the AI's original selling price) is kept only for
+  // the audit trail (recordAudit below) — every downstream use of
+  // pricing.selling_price (quote_versions, the customer email/WhatsApp,
+  // etc.) reads the final figure, so nothing past this point needs its own copy.
   const { data: tenantRow } = await admin.from("tenants").select("ai_auto_quote_markup_percent").eq("id", lead.tenant_id).maybeSingle();
-  const markupPercent = tenantRow?.ai_auto_quote_markup_percent ?? 0;
+  const markupPercent = Number(tenantRow?.ai_auto_quote_markup_percent ?? 0);
   const basePriceBeforeMarkup = pricing.selling_price;
   if (markupPercent > 0) {
-    pricing.selling_price = Math.round(basePriceBeforeMarkup * (1 + markupPercent / 100) * 100) / 100;
+    pricing.selling_price = Math.round(pricing.supplier_estimated_cost * (1 + markupPercent / 100) * 100) / 100;
   }
 
   const { data: quoteNumber, error: numberError } = await admin.rpc("next_document_number", {
@@ -571,6 +573,7 @@ export async function createAndSendQuote(
       trigger: options.trigger,
       aiModel,
       markupPercent,
+      markupBase: "supplier_cost",
       basePriceBeforeMarkup,
     },
   });
@@ -586,7 +589,16 @@ export async function createAndSendQuote(
     action: LEAD_AUDIT_ACTION_FOR_TRIGGER[options.trigger],
     entityType: "lead",
     entityId: lead.id,
-    newValue: { quoteNumber: quote.quote_number, aiModel, markupPercent, currency, sellingPrice: pricing.selling_price, basePriceBeforeMarkup },
+    newValue: {
+      quoteNumber: quote.quote_number,
+      aiModel,
+      markupPercent,
+      markupBase: "supplier_cost",
+      currency,
+      sellingPrice: pricing.selling_price,
+      supplierEstimatedCost: pricing.supplier_estimated_cost,
+      basePriceBeforeMarkup,
+    },
   });
 }
 

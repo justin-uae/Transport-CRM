@@ -32,7 +32,7 @@ export async function updateAiAutoQuoteSettingsAction(input: AiAutoQuoteSettings
     return { error: "Enter an SLA between 1 and 500 hours." };
   }
   if (!Number.isFinite(markupPercent) || markupPercent < 0 || markupPercent > 100) {
-    return { error: "Enter a price increase between 0 and 100%." };
+    return { error: "Enter a markup between 0 and 100%." };
   }
   const currencyCode = quoteCurrency.trim().toUpperCase();
   if (!CURRENCIES.some((c) => c.code === currencyCode)) {

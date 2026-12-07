@@ -67,12 +67,13 @@ export default async function AiAutoQuotePage() {
                 ],
               },
               {
-                heading: "Price increase on AI-priced quotes",
+                heading: "Markup on AI supplier cost",
                 bullets: true,
                 body: [
-                  "A percentage markup, below — applied on top of whatever price Global Bus AI itself calculated, right before the quote is saved and sent. 0% (the default) changes nothing.",
-                  "Applies to every quote AI prices and sends unattended, no matter which of the three triggers above created it.",
-                  "Shown on the lead's own Assignment history timeline whenever it was used — both the price before and after the increase.",
+                  "Sets the selling price from the supplier cost Global Bus AI estimates: selling price = supplier cost + this percentage. Example: AI supplier cost 1,000 at 20% → the customer is quoted 1,200.",
+                  "When set, it replaces the AI's own selling-price guess entirely. 0% (the default) keeps the AI's own selling price.",
+                  "Applies to every quote AI prices and sends unattended, no matter which trigger above created it.",
+                  "Shown on the lead's own Assignment history timeline whenever it was used — the supplier cost and the final selling price.",
                 ],
               },
               {
