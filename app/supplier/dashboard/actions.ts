@@ -371,6 +371,123 @@ export async function uploadSupplierInvoiceAction(
   revalidatePath("/dispatch");
 }
 
+/**
+ * An extra invoice for additional services done on the job (extra hours,
+ * extra stop, waiting time...), on top of the main invoice that is locked
+ * to the agreed cost. Unlike the main invoice the supplier enters the
+ * amount here, so it only counts towards what they're owed once staff
+ * approve it (reviewSupplierAdditionalInvoiceAction). Allowed on
+ * confirmed or completed jobs, even ones already paid in full.
+ */
+export async function submitSupplierAdditionalInvoiceAction(
+  allocationId: string,
+  data: { amount: number; description: string; notes: string; storagePath: string; fileName: string },
+) {
+  const supplier = await requireSupplier();
+  const supabase = await createClient();
+
+  const amount = Math.round(Number(data.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
+  const description = data.description.trim();
+  if (!description) throw new Error("Describe the additional service you're invoicing for.");
+  if (!data.storagePath || !data.fileName) throw new Error("Attach your invoice file.");
+
+  const { data: allocation } = await supabase
+    .from("job_allocations")
+    .select("status, assigned_supplier_id, tenant_id, currency")
+    .eq("id", allocationId)
+    .single();
+  if (!allocation || allocation.assigned_supplier_id !== supplier.id || !["confirmed", "completed"].includes(allocation.status)) {
+    throw new Error("You can only add an additional invoice once this job is confirmed.");
+  }
+
+  // Extras sit on top of the main invoice (Supplier Payments lists jobs by
+  // their main invoice), so that one has to exist first.
+  const { data: mainInvoice } = await supabase
+    .from("job_supplier_invoices")
+    .select("id, currency")
+    .eq("job_allocation_id", allocationId)
+    .maybeSingle();
+  if (!mainInvoice) throw new Error("Upload your main invoice for this job first.");
+
+  const currency = mainInvoice.currency ?? allocation.currency ?? "EUR";
+
+  const { data: inserted, error } = await supabase
+    .from("job_supplier_additional_invoices")
+    .insert({
+      tenant_id: allocation.tenant_id,
+      job_allocation_id: allocationId,
+      supplier_id: supplier.id,
+      amount,
+      currency,
+      description,
+      notes: data.notes.trim() || null,
+      storage_path: data.storagePath,
+      file_name: data.fileName,
+      status: "submitted",
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+
+  await recordAudit({
+    client: admin(),
+    tenantId: allocation.tenant_id,
+    actorId: null,
+    action: "supplier_additional_invoice_submitted",
+    entityType: "job_allocation",
+    entityId: allocationId,
+    newValue: { additional_invoice_id: inserted?.id, amount, currency, description },
+  });
+
+  const info = await loadAllocationJobInfo(admin(), allocationId);
+  if (info) {
+    await notifyJobCreator(admin(), {
+      tenantId: info.tenantId,
+      jobId: info.jobId,
+      createdBy: info.createdBy,
+      quoteId: info.quoteId,
+      key: "supplier_invoice_submitted",
+      extraVariables: { supplier_name: supplier.name, currency, amount: amount.toFixed(2) },
+    });
+  }
+
+  revalidatePath("/supplier/dashboard", "layout");
+  revalidatePath("/dispatch");
+  revalidatePath("/accounting/supplier-payments");
+}
+
+/** Supplier takes back an additional invoice that hasn't been reviewed yet (wrong file, wrong amount). */
+export async function withdrawSupplierAdditionalInvoiceAction(additionalInvoiceId: string) {
+  const supplier = await requireSupplier();
+  const supabase = await createClient();
+
+  const { data: row } = await supabase
+    .from("job_supplier_additional_invoices")
+    .select("id, tenant_id, job_allocation_id, supplier_id, status, storage_path")
+    .eq("id", additionalInvoiceId)
+    .maybeSingle();
+  if (!row || row.supplier_id !== supplier.id) throw new Error("Invoice not found.");
+  if (row.status !== "submitted") throw new Error("This invoice has already been reviewed and can't be withdrawn.");
+
+  const { error } = await supabase.from("job_supplier_additional_invoices").delete().eq("id", row.id);
+  if (error) throw new Error(error.message);
+  await supabase.storage.from("job-invoices").remove([row.storage_path]);
+
+  await recordAudit({
+    client: admin(),
+    tenantId: row.tenant_id,
+    actorId: null,
+    action: "supplier_additional_invoice_withdrawn",
+    entityType: "job_allocation",
+    entityId: row.job_allocation_id,
+  });
+
+  revalidatePath("/supplier/dashboard", "layout");
+  revalidatePath("/dispatch");
+  revalidatePath("/accounting/supplier-payments");
+}
+
 export async function confirmAllocationAction(allocationId: string) {
   const supplier = await requireSupplier();
   const supabase = await createClient();

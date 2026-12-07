@@ -27,13 +27,19 @@ export async function recordSupplierPaymentAction(
 
   const supabase = await createClient();
 
-  const [{ data: invoice }, { data: paidRows }, { data: allocation }] = await Promise.all([
+  const [{ data: invoice }, { data: paidRows }, { data: allocation }, { data: adjustmentRows }, { data: refundRows }] = await Promise.all([
     supabase.from("job_supplier_invoices").select("amount").eq("job_allocation_id", allocationId).single(),
     supabase.from("supplier_payments").select("amount").eq("job_allocation_id", allocationId),
     supabase.from("job_allocations").select("job_id").eq("id", allocationId).single(),
+    supabase.from("job_allocation_adjustments").select("amount").eq("job_allocation_id", allocationId),
+    supabase.from("supplier_refunds").select("amount").eq("job_allocation_id", allocationId),
   ]);
-  const alreadyPaid = (paidRows ?? []).reduce((sum, p) => sum + p.amount, 0);
-  const willFullySettle = invoice != null && alreadyPaid + data.amount >= invoice.amount;
+  // Same "amount owed" Supplier Payments shows: main invoice + adjustments
+  // (incl. approved additional-service invoices), against payments - refunds.
+  const alreadyPaid =
+    (paidRows ?? []).reduce((sum, p) => sum + Number(p.amount), 0) - (refundRows ?? []).reduce((sum, r) => sum + Number(r.amount), 0);
+  const owed = invoice != null ? Number(invoice.amount) + (adjustmentRows ?? []).reduce((sum, a) => sum + Number(a.amount), 0) : null;
+  const willFullySettle = owed != null && alreadyPaid + data.amount >= owed - 0.01;
   if (willFullySettle && !data.proofStoragePath) {
     return { error: "Attach proof of payment before marking this supplier as fully paid." };
   }

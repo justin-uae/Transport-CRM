@@ -7,13 +7,14 @@ import { legRouteDistances } from "@/lib/tripDistance";
 import { DispatchJobDetail, type JobDetailRow, type JobAllocationRow, type JobRejectionRecord } from "@/components/pages/DispatchJobDetail";
 import type { SupplierOption } from "@/components/pages/DispatchBoard";
 import type { BookingEditRecord } from "@/components/pages/BookingEditHistory";
+import type { AdditionalInvoiceItem } from "@/components/pages/AdditionalInvoicesList";
 
 export default async function DispatchJobDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireProfile();
   const supabase = await createClient();
 
-  const [{ data: job }, { data: allocations }, { data: suppliers }, canTransfer, canDispatchManual, canEditBookingPermission, canCancelPermission, canAssign, { data: amendmentsRaw }, { data: rejectionsRaw }] = await Promise.all([
+  const [{ data: job }, { data: allocations }, { data: suppliers }, canTransfer, canPaySuppliers, canDispatchManual, canEditBookingPermission, canCancelPermission, canAssign, { data: amendmentsRaw }, { data: rejectionsRaw }] = await Promise.all([
     supabase
       .from("jobs")
       .select(
@@ -24,12 +25,13 @@ export default async function DispatchJobDetailPage({ params }: { params: Promis
     supabase
       .from("job_allocations")
       .select(
-        "id, status, assigned_supplier_id, vehicle_notes, agreed_cost, currency, supplier_payment_status, manual_invoice_note, manual_invoice_url, offered_at, confirmed_at, completed_at, created_at, suppliers(id, name, region, phone, whatsapp, email), job_allocation_legs(enquiry_leg_id), job_allocation_offers(id, status, offered_at, responded_at, suppliers(id, name, region)), job_supplier_invoices(*), supplier_payments(id, amount, currency, bank_reference, paid_at)",
+        "id, status, assigned_supplier_id, vehicle_notes, agreed_cost, currency, supplier_payment_status, manual_invoice_note, manual_invoice_url, offered_at, confirmed_at, completed_at, created_at, suppliers(id, name, region, phone, whatsapp, email), job_allocation_legs(enquiry_leg_id), job_allocation_offers(id, status, offered_at, responded_at, suppliers(id, name, region)), job_supplier_invoices(*), supplier_payments(id, amount, currency, bank_reference, paid_at), job_supplier_additional_invoices(id, amount, currency, description, notes, file_name, storage_path, status, rejection_reason, created_at, reviewed_at)",
       )
       .eq("job_id", id)
       .order("created_at", { ascending: true }),
     supabase.from("suppliers").select("id, name, region").eq("status", "approved").order("name"),
     hasPermission(actor, PERMISSIONS.DISPATCH_TRANSFER_SUPPLIER_INVOICE),
+    hasPermission(actor, PERMISSIONS.FINANCE_PAY_SUPPLIERS),
     hasPermission(actor, PERMISSIONS.DISPATCH_SEND_MANUAL),
     hasPermission(actor, PERMISSIONS.BOOKINGS_AMEND),
     hasPermission(actor, PERMISSIONS.QUOTES_CANCEL),
@@ -84,8 +86,28 @@ export default async function DispatchJobDetailPage({ params }: { params: Promis
     }),
   );
 
+  // Additional-service invoices per allocation, with signed file links.
+  // Same reviewers as reviewSupplierAdditionalInvoiceAction checks.
+  const canReviewAdditionalInvoices = actor.is_master_admin || canTransfer || canPaySuppliers;
+  const additionalInvoices: Record<string, AdditionalInvoiceItem[]> = {};
+  await Promise.all(
+    allocationRows.map(async (a) => {
+      const rows = (a.job_supplier_additional_invoices ?? [])
+        .slice()
+        .sort((x, y) => x.created_at.localeCompare(y.created_at));
+      additionalInvoices[a.id] = await Promise.all(
+        rows.map(async ({ storage_path, ...row }) => {
+          const { data: signed } = await supabase.storage.from("job-invoices").createSignedUrl(storage_path, 3600);
+          return { ...row, amount: Number(row.amount), url: signed?.signedUrl ?? null };
+        }),
+      );
+    }),
+  );
+
   return (
     <DispatchJobDetail
+      additionalInvoices={additionalInvoices}
+      canReviewAdditionalInvoices={canReviewAdditionalInvoices}
       job={jobRow}
       allocations={allocationRows}
       invoiceUrls={invoiceUrls}

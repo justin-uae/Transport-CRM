@@ -21,7 +21,7 @@ export default async function Page() {
   const { data: invoices } = await supabase
     .from("job_supplier_invoices")
     .select(
-      "id, job_allocation_id, amount, currency, notes, file_name, storage_path, forwarded_at, suppliers(id, name, phone, email), job_allocations(id, status, supplier_payment_status, jobs(quotes(quote_number, customers(company_name, contact_name))), supplier_payments(id, amount, bank_reference, notes, paid_at, proof_storage_path), job_allocation_adjustments(id, amount, reason, created_at), supplier_refunds(id, amount, bank_reference, notes, received_at, proof_storage_path))",
+      "id, job_allocation_id, amount, currency, notes, file_name, storage_path, forwarded_at, suppliers(id, name, phone, email), job_allocations(id, status, supplier_payment_status, jobs(quotes(quote_number, customers(company_name, contact_name))), supplier_payments(id, amount, bank_reference, notes, paid_at, proof_storage_path), job_allocation_adjustments(id, amount, reason, created_at), supplier_refunds(id, amount, bank_reference, notes, received_at, proof_storage_path), job_supplier_additional_invoices(id, amount, currency, description, notes, file_name, storage_path, status, rejection_reason, created_at, reviewed_at))",
     )
     .eq("status", "forwarded_to_accounting")
     .order("forwarded_at", { ascending: false });
@@ -62,12 +62,24 @@ export default async function Page() {
   );
   const refundProofUrlById = new Map(signedRefundProofUrls.map((s) => [s.id, s.url]));
 
+  const additionalPaths = rows.flatMap((row) =>
+    (row.job_allocations?.job_supplier_additional_invoices ?? []).map((a) => ({ id: a.id, path: a.storage_path })),
+  );
+  const signedAdditionalUrls = await Promise.all(
+    additionalPaths.map(async ({ id, path }) => {
+      const { data } = await supabase.storage.from("job-invoices").createSignedUrl(path, 3600);
+      return { id, url: data?.signedUrl ?? null };
+    }),
+  );
+  const additionalUrlById = new Map(signedAdditionalUrls.map((s) => [s.id, s.url]));
+
   return (
     <SupplierPaymentsPage
       invoices={rows}
       invoiceUrls={Object.fromEntries(invoiceUrlById)}
       proofUrls={Object.fromEntries(proofUrlById)}
       refundProofUrls={Object.fromEntries(refundProofUrlById)}
+      additionalInvoiceUrls={Object.fromEntries(additionalUrlById)}
       currentUserId={profile.id}
     />
   );

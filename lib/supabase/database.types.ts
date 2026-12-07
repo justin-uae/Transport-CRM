@@ -918,6 +918,29 @@ export interface JobSupplierInvoice {
   updated_at: string;
 }
 
+export type SupplierAdditionalInvoiceStatus = "submitted" | "approved" | "rejected";
+
+/** Extra-service invoice on top of the main one (0118). Approving it writes a positive job_allocation_adjustments row. */
+export interface JobSupplierAdditionalInvoice {
+  id: string;
+  tenant_id: string;
+  job_allocation_id: string;
+  supplier_id: string;
+  amount: number;
+  currency: string;
+  description: string;
+  notes: string | null;
+  storage_path: string;
+  file_name: string;
+  status: SupplierAdditionalInvoiceStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  adjustment_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // -----------------------------------------------------------------------------
 // Multi-supplier / multi-vehicle dispatch (0054_job_allocations.sql, BKG-02)
 // — a job (the stable 1:1-with-quote booking container) can be split into
@@ -1344,6 +1367,7 @@ export interface Database {
       job_allocation_legs: Table<JobAllocationLeg>;
       job_allocation_offers: Table<JobAllocationOffer>;
       job_supplier_invoices: Table<JobSupplierInvoice>;
+      job_supplier_additional_invoices: Table<JobSupplierAdditionalInvoice>;
       supplier_payments: Table<SupplierPayment>;
       supplier_refunds: Table<SupplierRefund>;
       job_rejection_log: Table<JobRejectionLog>;

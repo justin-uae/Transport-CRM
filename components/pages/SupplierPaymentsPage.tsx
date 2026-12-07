@@ -13,6 +13,7 @@ import { formatDateTime, formatDate } from "@/lib/formatDate";
 import { recordSupplierPaymentAction, recordSupplierRefundAction } from "@/app/(staff)/accounting/supplier-payments/actions";
 import { downloadCsv } from "@/lib/exportCsv";
 import type { SupplierPaymentStatus } from "@/lib/supabase/database.types";
+import { AdditionalInvoicesList, type AdditionalInvoiceItem } from "@/components/pages/AdditionalInvoicesList";
 
 export interface SupplierInvoiceRow {
   id: string;
@@ -51,6 +52,7 @@ export interface SupplierInvoiceRow {
       received_at: string;
       proof_storage_path: string | null;
     }[];
+    job_supplier_additional_invoices?: (Omit<AdditionalInvoiceItem, "url"> & { storage_path: string })[];
   } | null;
 }
 
@@ -71,6 +73,11 @@ function paidSoFar(row: SupplierInvoiceRow) {
 /** Sum of every post-invoice amendment adjustment (can be negative) — see 0067_booking_amendments.sql. Added on top of the submitted invoice amount rather than editing it, since the invoice is the supplier's own document. */
 function totalAdjustments(row: SupplierInvoiceRow) {
   return (row.job_allocations?.job_allocation_adjustments ?? []).reduce((sum, a) => sum + Number(a.amount), 0);
+}
+
+/** Supplier's additional-service invoices still waiting for staff approval — not yet in the balance. */
+function pendingAdditional(row: SupplierInvoiceRow) {
+  return (row.job_allocations?.job_supplier_additional_invoices ?? []).filter((a) => a.status === "submitted");
 }
 
 /** Money actually received back from the supplier — see 0073_supplier_refunds.sql. Kept separate from adjustments (why the amount owed changed) since this is money that actually moved. */
@@ -138,12 +145,14 @@ export function SupplierPaymentsPage({
   invoiceUrls,
   proofUrls,
   refundProofUrls,
+  additionalInvoiceUrls = {},
   currentUserId,
 }: {
   invoices: SupplierInvoiceRow[];
   invoiceUrls: Record<string, string | null>;
   proofUrls: Record<string, string | null>;
   refundProofUrls: Record<string, string | null>;
+  additionalInvoiceUrls?: Record<string, string | null>;
   currentUserId: string;
 }) {
   const router = useRouter();
@@ -169,8 +178,11 @@ export function SupplierPaymentsPage({
   // tell these apart: it only tracks money paid out, not adjustments, so a
   // fully-paid-then-refund-owed row would otherwise stay stuck in Paid
   // History looking settled when it isn't).
-  const outstanding = invoices.filter((row) => Math.abs(balance(row)) > 0.01);
-  const paidHistory = invoices.filter((row) => Math.abs(balance(row)) <= 0.01);
+  // A pending additional-service invoice also keeps the job here, so it
+  // gets approved or rejected instead of sitting unseen in Paid History.
+  const isOutstanding = (row: SupplierInvoiceRow) => Math.abs(balance(row)) > 0.01 || pendingAdditional(row).length > 0;
+  const outstanding = invoices.filter(isOutstanding);
+  const paidHistory = invoices.filter((row) => !isOutstanding(row));
 
   const supplierOptions = useMemo(() => {
     const names = new Set(invoices.map((row) => row.suppliers?.name).filter((n): n is string => !!n));
@@ -232,7 +244,7 @@ export function SupplierPaymentsPage({
   }
 
   function open(row: SupplierInvoiceRow) {
-    const bal = effectiveAmount(row) - paidSoFar(row);
+    const bal = balance(row);
     setTarget(row);
     setAmount(bal > 0 ? bal.toFixed(2) : "");
     setBankReference("");
@@ -258,7 +270,7 @@ export function SupplierPaymentsPage({
   }
 
   const enteredAmount = Number(amount) || 0;
-  const paymentBalance = target ? target.amount - paidSoFar(target) : 0;
+  const paymentBalance = target ? balance(target) : 0;
   const remainingAfter = paymentBalance - enteredAmount;
   const willFullySettle = enteredAmount > 0 && remainingAfter <= 0;
   const refundOwedAmount = refundTarget ? -balance(refundTarget) : 0;
@@ -530,6 +542,14 @@ export function SupplierPaymentsPage({
                     ))}
                   </div>
                 )}
+                <AdditionalInvoicesList
+                  invoices={(row.job_allocations?.job_supplier_additional_invoices ?? [])
+                    .slice()
+                    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+                    .map(({ storage_path: _path, ...a }) => ({ ...a, amount: Number(a.amount), url: additionalInvoiceUrls[a.id] ?? null }))}
+                  canReview
+                  supplierName={row.suppliers?.name}
+                />
                 {(row.job_allocations?.supplier_payments?.length ?? 0) > 0 && (
                   <div className="mt-3 space-y-1 border-t pt-3 text-xs text-slate-500">
                     {row.job_allocations!.supplier_payments.map((p) => (
@@ -578,7 +598,7 @@ export function SupplierPaymentsPage({
                       Record Refund
                     </button>
                   )}
-                  {tab === "outstanding" && !refundOwed && (
+                  {tab === "outstanding" && !refundOwed && bal > 0.01 && (
                     <button
                       onClick={() => open(row)}
                       className="ml-auto rounded-lg bg-primary-500 px-3 py-2 text-xs font-bold text-white"
@@ -608,7 +628,7 @@ export function SupplierPaymentsPage({
           error={modalError}
           details={[
             { label: "Supplier", value: target.suppliers?.name ?? "—" },
-            { label: "Invoice total", value: money(target.amount, target.currency) },
+            { label: "Invoice total", value: money(effectiveAmount(target), target.currency) },
             { label: "Balance before", value: money(paymentBalance, target.currency) },
             { label: "Balance after this payment", value: money(Math.max(remainingAfter, 0), target.currency) },
           ]}

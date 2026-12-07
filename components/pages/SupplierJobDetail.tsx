@@ -12,6 +12,8 @@ import { useToast } from "@/components/ui/Toast";
 import { ConfirmDetailModal } from "@/components/ui/ConfirmDetailModal";
 import { JourneyLegDetail } from "@/components/pages/JourneyLegDetail";
 import { InvoiceUploadForm } from "@/app/supplier/dashboard/InvoiceUploadForm";
+import { AdditionalInvoiceSection } from "@/app/supplier/dashboard/AdditionalInvoiceSection";
+import type { AdditionalInvoiceItem } from "@/components/pages/AdditionalInvoicesList";
 import {
   acceptJobAllocationOfferAction,
   rejectJobAllocationOfferAction,
@@ -59,6 +61,7 @@ export function SupplierJobDetail({
   payments,
   adjustments,
   refunds,
+  additionalInvoices = [],
 }: {
   job: JobAllocationOfferView;
   /** Stop-by-stop route distance per leg, index-aligned with `job.legs`. */
@@ -70,6 +73,7 @@ export function SupplierJobDetail({
   payments: { id: string; amount: number; bank_reference: string | null; paid_at: string }[];
   adjustments: { id: string; amount: number; reason: string | null; created_at: string }[];
   refunds: { id: string; amount: number; bank_reference: string | null; received_at: string }[];
+  additionalInvoices?: AdditionalInvoiceItem[];
 }) {
   const notify = useToast();
   const router = useRouter();
@@ -451,7 +455,8 @@ export function SupplierJobDetail({
         job.allocation_status === "completed" ||
         payments.length > 0 ||
         adjustments.length > 0 ||
-        refunds.length > 0) && (
+        refunds.length > 0 ||
+        additionalInvoices.length > 0) && (
         <div className="mt-5">
           <Panel>
             <SectionTitle title="Invoice" />
@@ -483,6 +488,15 @@ export function SupplierJobDetail({
                 prefillCurrency={job.quote_currency}
               />
             )}
+
+            <AdditionalInvoiceSection
+              allocationId={job.job_allocation_id}
+              supplierId={supplierId}
+              currency={invoice?.currency ?? job.quote_currency}
+              hasMainInvoice={!!invoice}
+              canSubmit={job.allocation_status === "confirmed" || job.allocation_status === "completed"}
+              invoices={additionalInvoices}
+            />
 
             {(payments.length > 0 || adjustments.length > 0 || refunds.length > 0) && (
               <div className="mt-4 space-y-1.5 border-t pt-4 text-xs text-slate-500">

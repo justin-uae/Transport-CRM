@@ -31,6 +31,7 @@ import type { AssignableUser } from "@/components/pages/LeadDetailPage";
 export type { JobRejectionRecord };
 
 import { formatDateTime, formatDateAndTime } from "@/lib/formatDate";
+import { AdditionalInvoicesList, type AdditionalInvoiceItem } from "@/components/pages/AdditionalInvoicesList";
 import type { JobOfferStatus, JobStatus, JobSupplierInvoice, SupplierPaymentStatus, QuoteStatus } from "@/lib/supabase/database.types";
 import type { SupplierOption } from "@/components/pages/DispatchBoard";
 import type { RouteDistance } from "@/lib/tripDistance";
@@ -91,6 +92,7 @@ export interface JobAllocationRow {
   }[];
   job_supplier_invoices: JobSupplierInvoice | null;
   supplier_payments: SupplierPaymentRow[];
+  job_supplier_additional_invoices?: (Omit<AdditionalInvoiceItem, "url"> & { storage_path: string })[];
 }
 
 const OFFER_STATUS_STYLE: Record<JobOfferStatus, string> = {
@@ -137,6 +139,8 @@ function AllocationCard({
   suppliers,
   canDispatchJobs,
   canTransferInvoice,
+  additionalInvoices,
+  canReviewAdditionalInvoices,
 }: {
   jobId: string;
   allocation: JobAllocationRow;
@@ -145,6 +149,8 @@ function AllocationCard({
   suppliers: SupplierOption[];
   canDispatchJobs: boolean;
   canTransferInvoice: boolean;
+  additionalInvoices: AdditionalInvoiceItem[];
+  canReviewAdditionalInvoices: boolean;
 }) {
   const router = useRouter();
   const notify = useToast();
@@ -474,6 +480,11 @@ function AllocationCard({
               Transfer to Accountant
             </button>
           ) : null}
+          <AdditionalInvoicesList
+            invoices={additionalInvoices}
+            canReview={canReviewAdditionalInvoices}
+            supplierName={allocation.suppliers?.name}
+          />
         </div>
       )}
 
@@ -606,10 +617,14 @@ export function DispatchJobDetail({
   amendments,
   rejections,
   legDistances,
+  additionalInvoices = {},
+  canReviewAdditionalInvoices = false,
 }: {
   job: JobDetailRow;
   allocations: JobAllocationRow[];
   invoiceUrls: Record<string, string | null>;
+  additionalInvoices?: Record<string, AdditionalInvoiceItem[]>;
+  canReviewAdditionalInvoices?: boolean;
   suppliers: SupplierOption[];
   canTransferInvoice: boolean;
   canDispatchJobs: boolean;
@@ -913,6 +928,8 @@ export function DispatchJobDetail({
                   suppliers={suppliers}
                   canDispatchJobs={canDispatchJobs}
                   canTransferInvoice={canTransferInvoice}
+                  additionalInvoices={additionalInvoices[allocation.id] ?? []}
+                  canReviewAdditionalInvoices={canReviewAdditionalInvoices}
                 />
               ))}
               {allocations.length === 0 && (
