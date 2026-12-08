@@ -31,6 +31,8 @@ export function EmailCentrePage({
   conversations,
   signatureProfile,
   initialCompose,
+  messageLimit = 300,
+  hasOlderMessages = false,
 }: {
   templates: EmailTemplate[];
   canManageTemplates: boolean;
@@ -38,6 +40,10 @@ export function EmailCentrePage({
   messages: EmailMessage[];
   conversations: EmailConversation[];
   signatureProfile: SignatureProfileInfo;
+  /** How many of the newest messages were loaded (?limit=). */
+  messageLimit?: number;
+  /** More messages exist in the CRM than were loaded. */
+  hasOlderMessages?: boolean;
   /** From a "Send Email" button elsewhere in the CRM (components/ui/SendEmailButton.tsx) — opens Compose straight away with the customer and quote reference already filled in. */
   initialCompose?: { to: string; subject: string } | null;
 }) {
@@ -219,7 +225,14 @@ export function EmailCentrePage({
       {showTemplates && <EmailTemplatesPage templates={templates} />}
 
       {tab === "inbox" && account && (
-        <EmailInbox account={account} messages={messages} conversations={conversations} onCompose={() => setComposeOpen(true)} />
+        <EmailInbox
+          account={account}
+          messages={messages}
+          conversations={conversations}
+          onCompose={() => setComposeOpen(true)}
+          messageLimit={messageLimit}
+          hasOlderMessages={hasOlderMessages}
+        />
       )}
 
       {composeOpen && (

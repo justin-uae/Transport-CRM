@@ -5,6 +5,8 @@ import { createClient } from "@/lib/supabase/server";
 import { requireProfile } from "@/lib/auth";
 import { sendUserEmail } from "@/lib/userEmail";
 import { buildSignatureHtml } from "@/lib/emailSignature";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { sanitizeEmailHtml } from "@/lib/sanitizeEmailHtml";
 import type { EmailAccount, EmailAttachmentMeta } from "@/lib/supabase/database.types";
 
 async function requireOwnAccount() {
@@ -101,6 +103,45 @@ export async function sendEmailAction(data: {
 /** A signed, time-limited URL for downloading one attachment — storage RLS
     (email-attachments bucket) already restricts this to the mailbox owner
     or admin.manage_users, so no extra ownership check is needed here. */
+export interface EmailBody {
+  body_html: string | null;
+  body_text: string | null;
+}
+
+/**
+ * Bodies for the messages of the conversation being opened. The inbox list
+ * loads without bodies (app/(staff)/email/page.tsx) so a mailbox of
+ * thousands of messages stays light; the reader asks for them here. Read
+ * with the service-role client for the same RLS-timeout reason as the page,
+ * but only ever for the caller's own mailbox (filtered by its account id).
+ */
+export async function loadEmailBodiesAction(messageIds: string[]): Promise<{ bodies: Record<string, EmailBody>; error: string | null }> {
+  const ids = [...new Set(messageIds)].slice(0, 200);
+  if (ids.length === 0) return { bodies: {}, error: null };
+  let account: EmailAccount;
+  try {
+    ({ account } = await requireOwnAccount());
+  } catch (err) {
+    return { bodies: {}, error: err instanceof Error ? err.message : "No mailbox connected." };
+  }
+
+  const { data, error } = await createAdminClient()
+    .from("email_messages")
+    .select("id, direction, body_html, body_text")
+    .eq("email_account_id", account.id)
+    .in("id", ids);
+  if (error) return { bodies: {}, error: error.message };
+
+  const bodies: Record<string, EmailBody> = {};
+  for (const m of data ?? []) {
+    bodies[m.id] = {
+      body_html: m.direction === "inbound" && m.body_html ? sanitizeEmailHtml(m.body_html) : m.body_html,
+      body_text: m.body_text,
+    };
+  }
+  return { bodies, error: null };
+}
+
 export async function getEmailAttachmentUrlAction(storagePath: string) {
   await requireProfile();
   const supabase = await createClient();

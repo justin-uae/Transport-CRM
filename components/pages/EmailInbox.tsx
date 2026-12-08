@@ -11,6 +11,7 @@ import {
   Bus,
   CalendarDays,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
   FileText,
@@ -36,6 +37,8 @@ import {
   getEmailAttachmentUrlAction,
   setConversationArchivedAction,
   setConversationReadAction,
+  loadEmailBodiesAction,
+  type EmailBody,
   setConversationStarredAction,
   markAllReadAction,
 } from "@/app/(staff)/email/mailActions";
@@ -195,16 +198,25 @@ function formatFileSize(bytes: number | null) {
 
 type Override = Partial<Pick<EmailConversation, "unread" | "starred" | "archived" | "inInbox">>;
 
+/** Conversations shown per page of the list. */
+const PAGE_SIZE = 50;
+/** Extra messages fetched each time "Load older emails" is clicked — matches MESSAGE_BATCH in app/(staff)/email/page.tsx. */
+const MESSAGE_BATCH = 300;
+
 export function EmailInbox({
   account,
   messages,
   conversations: serverConversations,
   onCompose,
+  messageLimit = MESSAGE_BATCH,
+  hasOlderMessages = false,
 }: {
   account: EmailAccount;
   messages: EmailMessage[];
   conversations: EmailConversation[];
   onCompose: () => void;
+  messageLimit?: number;
+  hasOlderMessages?: boolean;
 }) {
   const router = useRouter();
   const notify = useToast();
@@ -216,6 +228,8 @@ export function EmailInbox({
   const [crmOpen, setCrmOpen] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, Override>>({});
   const [, startAction] = useTransition();
+  const [page, setPage] = useState(0);
+  const [loadingOlder, startLoadingOlder] = useTransition();
   // Times are formatted in the viewer's own timezone, which the server can't know — render them only after mount.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -228,6 +242,11 @@ export function EmailInbox({
     [serverConversations, overrides],
   );
   const messagesById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+  // Bodies are fetched per conversation when it's opened and kept for the
+  // session, so going back to one already read is instant.
+  const [bodies, setBodies] = useState<Record<string, EmailBody>>({});
+  const [bodiesLoading, setBodiesLoading] = useState(false);
+  const [bodiesError, setBodiesError] = useState<string | null>(null);
 
   const counts = useMemo(() => {
     const result = {} as Record<View, number>;
@@ -252,6 +271,25 @@ export function EmailInbox({
         .some((s) => s!.toLowerCase().includes(q));
     });
   }, [conversations, view, filter, query]);
+
+  // Back to page 1 whenever the folder, filter or search changes.
+  useEffect(() => setPage(0), [view, filter, query]);
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageItems = visible.slice(currentPage * PAGE_SIZE, currentPage * PAGE_SIZE + PAGE_SIZE);
+  const onLastPage = currentPage >= pageCount - 1;
+  const listRef = useRef<HTMLDivElement>(null);
+
+  function goToPage(next: number) {
+    setPage(Math.max(0, Math.min(next, pageCount - 1)));
+    listRef.current?.scrollTo({ top: 0 });
+  }
+
+  function loadOlder() {
+    const params = new URLSearchParams(window.location.search);
+    params.set("limit", String(messageLimit + MESSAGE_BATCH));
+    startLoadingOlder(() => router.replace(`${window.location.pathname}?${params.toString()}`, { scroll: false }));
+  }
 
   // Layout follows the inbox's own width, not the screen's — the CRM's own
   // sidebar already takes ~290px, so a "wide" screen can still leave a
@@ -280,7 +318,7 @@ export function EmailInbox({
   }[layout];
 
   // Wider layouts always show a conversation (the first, if none picked); on a phone only the one tapped.
-  const selected = visible.find((c) => c.key === selectedKey) ?? (layout === "single" ? null : visible[0]) ?? null;
+  const selected = visible.find((c) => c.key === selectedKey) ?? (layout === "single" ? null : pageItems[0]) ?? null;
   const showList = layout !== "single" || !mobileReading || !selected;
   const showReader = layout !== "single" || (mobileReading && !!selected);
   const viewLabel = [...MAILBOX_VIEWS, ...SMART_VIEWS].find((v) => v.key === view)!.label;
@@ -306,6 +344,35 @@ export function EmailInbox({
     setSelectedKey(conversation.key);
     setMobileReading(true);
   }
+
+  // Fetch the bodies of the open conversation's messages we don't have yet
+  // (also covers a reply just sent into it, which adds a new message id).
+  const selectedIdsKey = selected ? selected.messageIds.join(",") : "";
+  useEffect(() => {
+    if (!selectedIdsKey) return;
+    const missing = selectedIdsKey.split(",").filter((id) => !(id in bodies));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    setBodiesLoading(true);
+    setBodiesError(null);
+    loadEmailBodiesAction(missing)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.error) {
+          setBodiesError(result.error);
+          return;
+        }
+        // Ids that came back with nothing are marked empty so we don't refetch them forever.
+        const empty = Object.fromEntries(missing.filter((id) => !(id in result.bodies)).map((id) => [id, { body_html: null, body_text: null }]));
+        setBodies((prev) => ({ ...prev, ...empty, ...result.bodies }));
+      })
+      .catch(() => !cancelled && setBodiesError("Could not load this conversation."))
+      .finally(() => !cancelled && setBodiesLoading(false));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedIdsKey]);
 
   // Opening an unread conversation marks it read.
   const selectedUnread = selected?.unread ? selected : null;
@@ -437,8 +504,8 @@ export function EmailInbox({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {visible.map((c) => {
+          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+            {pageItems.map((c) => {
               const tag = crmTag(c.context);
               const active = layout !== "single" && selected?.key === c.key;
               return (
@@ -478,7 +545,49 @@ export function EmailInbox({
                 <p className="mt-1 text-xs text-slate-400">{query ? "Try a name, subject or quote number." : "Conversations that fit this folder will show up here."}</p>
               </div>
             )}
+            {onLastPage && hasOlderMessages && (
+              <div className="px-4 py-4 text-center">
+                <button
+                  onClick={loadOlder}
+                  disabled={loadingOlder}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {loadingOlder && <Loader2 size={14} className="animate-spin" />}
+                  {loadingOlder ? "Loading older emails…" : "Load older emails"}
+                </button>
+              </div>
+            )}
           </div>
+
+          {visible.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5 text-xs">
+              <span className="font-semibold text-slate-500">
+                {currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, visible.length)} of {visible.length}
+                {hasOlderMessages ? "+" : ""}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => goToPage(currentPage - 1)}
+                  disabled={currentPage === 0}
+                  className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-40"
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="px-1.5 font-bold text-slate-600">
+                  {currentPage + 1} / {pageCount}
+                </span>
+                <button
+                  onClick={() => goToPage(currentPage + 1)}
+                  disabled={onLastPage}
+                  className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-40"
+                  aria-label="Next page"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -490,7 +599,13 @@ export function EmailInbox({
               key={selected.key}
               account={account}
               conversation={selected}
-              messages={selected.messageIds.map((id) => messagesById.get(id)).filter((m): m is EmailMessage => !!m)}
+              messages={selected.messageIds
+                .map((id) => messagesById.get(id))
+                .filter((m): m is EmailMessage => !!m)
+                .map((m) => (bodies[m.id] ? { ...m, ...bodies[m.id] } : m))}
+              loadedBodyIds={bodies}
+              bodiesLoading={bodiesLoading}
+              bodiesError={bodiesError}
               viewLabel={viewLabel}
               mounted={mounted}
               compact={layout === "single"}
@@ -586,10 +701,17 @@ function Conversation({
   onMarkUnread,
   onToggleStar,
   onToggleArchive,
+  loadedBodyIds,
+  bodiesLoading,
+  bodiesError,
 }: {
   account: EmailAccount;
   conversation: EmailConversation;
   messages: EmailMessage[];
+  /** Messages whose bodies have been fetched (keyed by id). */
+  loadedBodyIds: Record<string, EmailBody>;
+  bodiesLoading: boolean;
+  bodiesError: string | null;
   viewLabel: string;
   mounted: boolean;
   /** Phone-width inbox — tighter padding, smaller heading. */
@@ -783,7 +905,20 @@ function Conversation({
                 {isOpen && (
                   <div className={compact ? "px-4 pb-4" : "pb-5 pl-[4.25rem] pr-6"}>
                     <div className="email-body overflow-x-auto break-words text-sm leading-6 text-slate-700">
-                      {m.body_html ? <div dangerouslySetInnerHTML={{ __html: m.body_html }} /> : <FormattedText text={m.body_text} />}
+                      {!(m.id in loadedBodyIds) ? (
+                        bodiesError ? (
+                          <p className="text-xs font-semibold text-red-600">{bodiesError}</p>
+                        ) : (
+                          <div className="flex items-center gap-2 text-xs text-slate-400">
+                            <Loader2 size={14} className={bodiesLoading ? "animate-spin" : ""} />
+                            Loading message…
+                          </div>
+                        )
+                      ) : m.body_html ? (
+                        <div dangerouslySetInnerHTML={{ __html: m.body_html }} />
+                      ) : (
+                        <FormattedText text={m.body_text} />
+                      )}
                     </div>
                     {m.has_attachments && m.attachment_meta.length > 0 && (
                       <div className="mt-4 flex flex-wrap gap-2">
