@@ -40,7 +40,7 @@ export function BookingEditHistory({ amendments, currency }: { amendments: Booki
 
   return (
     <Panel>
-      <SectionTitle title="Edit history" sub="Every post-acceptance edit, with the reason given" />
+      <SectionTitle title="Edit history" sub="Every Edit Quote/Booking change, with who made it and the reason given" />
       <ol className="mt-4 space-y-3">
         {amendments.map((a) => {
           const fieldChanges = Object.entries(a.changes).filter(([key]) => key !== "selling_price");
@@ -70,12 +70,32 @@ export function BookingEditHistory({ amendments, currency }: { amendments: Booki
               ))}
               {fieldChanges.length > 0 && (
                 <ul className="mt-2 space-y-0.5 text-xs text-slate-500">
-                  {fieldChanges.map(([key, { from, to }]) => (
-                    <li key={key}>
-                      <span className="capitalize">{key.replaceAll("_", " ")}</span>: {String(from ?? "—")} →{" "}
-                      <b className="text-slate-700">{String(to ?? "—")}</b>
-                    </li>
-                  ))}
+                  {fieldChanges.map(([key, { from, to }]) =>
+                    key === "notes_to_customer" ? (
+                      <li key={key}>
+                        <details>
+                          <summary className="cursor-pointer">
+                            Notes to customer {to ? "updated" : "removed"} — <span className="font-bold text-slate-700">view before / after</span>
+                          </summary>
+                          <div className="mt-1 grid gap-2 sm:grid-cols-2">
+                            <div className="whitespace-pre-wrap rounded-lg bg-slate-50 p-2">
+                              <div className="mb-1 font-bold uppercase text-slate-400">Before</div>
+                              {String(from ?? "—")}
+                            </div>
+                            <div className="whitespace-pre-wrap rounded-lg bg-orange-50 p-2 text-slate-700">
+                              <div className="mb-1 font-bold uppercase text-slate-400">After</div>
+                              {String(to ?? "—")}
+                            </div>
+                          </div>
+                        </details>
+                      </li>
+                    ) : (
+                      <li key={key}>
+                        <span className="capitalize">{key.replaceAll("_", " ")}</span>: {String(from ?? "—")} →{" "}
+                        <b className="text-slate-700">{String(to ?? "—")}</b>
+                      </li>
+                    ),
+                  )}
                 </ul>
               )}
               {(a.customer_charge_amount || a.supplier_adjustment_amount) && (

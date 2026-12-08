@@ -474,20 +474,24 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
 
           {versions.length > 1 && (
             <Panel>
-              <SectionTitle title="Version history" sub="Every price this quote has had — each Edit Price or booking amendment adds a version" />
+              <SectionTitle title="Version history" sub="Every version this quote has had — Edit Price, Special Deals, and Edit Quote/Booking changes to the price or notes each add one. The customer always sees the current one." />
               <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[520px] text-left text-sm">
+                <table className="w-full min-w-[640px] text-left text-sm">
                   <thead className="text-xs uppercase text-slate-400">
                     <tr>
                       <th className="pb-2">Version</th>
                       <th className="pb-2">Selling price</th>
                       <th className="pb-2">VAT</th>
                       <th className="pb-2">Supplier cost</th>
+                      <th className="pb-2">Notes to customer</th>
                       <th className="pb-2">Created</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {versions.map((v) => (
+                    {versions.map((v, i) => {
+                      const previous = versions[i + 1];
+                      const notesChanged = !!previous && (v.customer_notes?.trim() || null) !== (previous.customer_notes?.trim() || null);
+                      return (
                       <tr key={v.id} className="border-t">
                         <td className="whitespace-nowrap py-2 font-bold">
                           v{v.version_number}
@@ -503,9 +507,28 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
                         </td>
                         <td className="whitespace-nowrap py-2 text-slate-500">{v.vat_rate > 0 ? formatVatRate(v.vat_rate) : "—"}</td>
                         <td className="whitespace-nowrap py-2 text-slate-500">{money(v.supplier_estimated_cost, v.currency)}</td>
+                        <td className="max-w-[16rem] py-2 text-slate-500">
+                          {v.customer_notes ? (
+                            <details>
+                              <summary className="cursor-pointer text-xs font-bold text-slate-600">
+                                {notesChanged ? (
+                                  <span className="rounded-full bg-orange-50 px-2 py-0.5 text-orange-700">Changed — view</span>
+                                ) : (
+                                  "View"
+                                )}
+                              </summary>
+                              <RichText text={v.customer_notes} className="mt-1 text-xs text-slate-600" />
+                            </details>
+                          ) : notesChanged ? (
+                            <span className="rounded-full bg-orange-50 px-2 py-0.5 text-xs font-bold text-orange-700">Removed</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
                         <td className="min-w-[11rem] py-2 text-slate-500">{formatDateTime(v.created_at)}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -559,6 +582,7 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
                 canCreateQuote={canCreateQuote}
                 enquiryId={quote.enquiries?.id ?? null}
                 legs={amendableLegs}
+                customerNotes={currentVersion?.customer_notes ?? null}
                 jobStatus={jobRow?.status ?? null}
                 refunds={(refunds ?? []) as unknown as QuoteRefund[]}
               />

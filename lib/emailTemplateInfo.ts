@@ -27,7 +27,8 @@ export type EmailTemplateKey =
   | "quote_reminder_4"
   | "quote_reminder_5"
   | "quote_payment_reminder"
-  | "quote_accepted_customer";
+  | "quote_accepted_customer"
+  | "quote_updated";
 
 /** Friendly labels + the {{variable}} tokens each template supports — shown as an editing hint in Email Centre -> Templates. */
 export const EMAIL_TEMPLATE_INFO: Record<EmailTemplateKey, { label: string; description: string; variables: string[] }> = {
@@ -166,5 +167,10 @@ export const EMAIL_TEMPLATE_INFO: Record<EmailTemplateKey, { label: string; desc
     label: "Booking confirmed (to customer)",
     description: "Sent to the customer the moment they accept a quote, with the quote PDF attached (price, bank details and payment reference for bank transfers) and a link to complete payment.",
     variables: ["customer_name", "quote_number", "brand_name", "currency", "selling_price", "link"],
+  },
+  quote_updated: {
+    label: "Quote updated",
+    description: "Sent to the customer when staff use Edit Booking on a quote they've been sent but not accepted yet (new itinerary, notes or price). Same quote number and link, so it replaces the earlier version instead of adding a new quote. No price, like the quote email.",
+    variables: ["customer_name", "quote_number", "brand_name", "reason", "changes_summary", "link"],
   },
 };

@@ -65,6 +65,7 @@ export function QuoteDetailActions({
   canCreateQuote,
   enquiryId,
   legs,
+  customerNotes = null,
   jobStatus,
   refunds,
 }: {
@@ -75,6 +76,8 @@ export function QuoteDetailActions({
   canCreateQuote: boolean;
   enquiryId: string | null;
   legs: AmendableLeg[];
+  /** Current version's notes to the customer, editable via Edit Quote/Booking. */
+  customerNotes?: string | null;
   jobStatus: JobStatus | null;
   refunds: QuoteRefund[];
 }) {
@@ -203,6 +206,7 @@ export function QuoteDetailActions({
         currency={quote.currency}
         canEdit={canAmend}
         legs={legs}
+        customerNotes={customerNotes}
       />
       {canCancel && CANCELLABLE.includes(quote.status) && (
         <button

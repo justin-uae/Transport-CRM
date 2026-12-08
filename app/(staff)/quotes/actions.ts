@@ -584,36 +584,79 @@ interface AmendBookingLegChange {
   specialRequirements?: string | null;
 }
 
+export interface AmendBookingLegEdit {
+  legId: string;
+  changes: AmendBookingLegChange;
+}
+
 export interface AmendBookingInput {
   reason: string;
-  /** Which leg to edit, when there's more than one — defaults to sequence 1. */
-  legId?: string;
-  legChanges?: AmendBookingLegChange;
+  /**
+   * Every leg changed in this one save. A multi-leg booking can have several
+   * legs edited together, so the customer gets one update instead of one
+   * email per leg.
+   */
+  legEdits?: AmendBookingLegEdit[];
+  /** The quote's "Notes to customer". Leave undefined to keep them as they are. */
+  customerNotes?: string | null;
   /** Signed — positive charges the customer more, negative credits them (and auto-refunds any resulting overpayment). */
   priceAdjustment?: number | null;
   /** Signed — positive means the supplier is owed more, negative means less/a refund is owed back from them. */
   supplierAdjustment?: { amount: number; note: string } | null;
+  /** Email the customer about the change. Defaults to true; a draft is never emailed. */
+  notifyCustomer?: boolean;
+}
+
+const LEG_FIELDS: { key: keyof AmendBookingLegChange; column: string; label: string }[] = [
+  { key: "pickupAddress", column: "pickup_address", label: "Pickup" },
+  { key: "destinationAddress", column: "destination_address", label: "Destination" },
+  { key: "pickupDate", column: "pickup_date", label: "Pickup date" },
+  { key: "pickupTime", column: "pickup_time", label: "Pickup time" },
+  { key: "passengerCount", column: "passenger_count", label: "Passengers" },
+  { key: "luggageCount", column: "luggage_count", label: "Luggage" },
+  { key: "specialRequirements", column: "special_requirements", label: "Special requirements" },
+];
+
+/**
+ * The customer has the quote but hasn't accepted it yet. An edit here goes
+ * out as an updated version of the same quote ("quote_updated", no price in
+ * the email, same as quote_sent since 0108) rather than a "booking updated"
+ * notice with a balance due.
+ */
+const QUOTE_UPDATE_STATUSES = ["sent", "viewed"];
+
+function escapeHtml(s: string) {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function changeLine(label: string, from: unknown, to: unknown) {
+  return `${label}: ${escapeHtml(String(from ?? "—"))} → <b>${escapeHtml(String(to ?? "—"))}</b>`;
 }
 
 /**
- * Post-payment booking amendment — lets a Master Admin or the enquiry's
- * assigned owner edit an already-accepted/paid booking's journey details,
- * and optionally charge/credit the customer and/or adjust the supplier's
- * payout, all under one required reason. See
- * supabase/migrations/0067_booking_amendments.sql for the full design
- * rationale (why a new quote_versions row for a price change, why
- * job_allocation_adjustments is a ledger rather than an agreed_cost edit).
+ * Edit a lead/quote/booking at any stage until its job is completed: journey
+ * details on any number of legs, the quote's notes to the customer, a
+ * customer charge/credit and/or a supplier payout adjustment, all under one
+ * required reason. A note or price change saves a new quote_versions row
+ * (the old one stays in the quote's Version history); every edit is logged
+ * to booking_amendments with a field-level from → to diff.
+ *
+ * The customer gets one email for the whole edit: an "updated quote" if they
+ * haven't accepted yet, otherwise "booking updated" with the balance. See
+ * supabase/migrations/0067_booking_amendments.sql for the original design
+ * (why a ledger for supplier payouts, why a new version for price changes).
  */
 export async function amendBookingAction(quoteId: string, input: AmendBookingInput) {
   const actor = await requireProfile();
   const reason = input.reason.trim();
   if (!reason) return { error: "A reason is required to edit a booking." };
 
-  const hasLegChange = !!input.legChanges && Object.keys(input.legChanges).length > 0;
+  const legEdits = (input.legEdits ?? []).filter((e) => e.legId && e.changes && Object.keys(e.changes).length > 0);
   const hasPriceAdjustment = !!input.priceAdjustment;
   const hasSupplierAdjustment = !!input.supplierAdjustment && input.supplierAdjustment.amount !== 0;
-  if (!hasLegChange && !hasPriceAdjustment && !hasSupplierAdjustment) {
-    return { error: "Change at least one journey detail, or enter a customer or supplier amount." };
+  const notesInput = input.customerNotes === undefined ? undefined : input.customerNotes?.trim() || null;
+  if (legEdits.length === 0 && !hasPriceAdjustment && !hasSupplierAdjustment && notesInput === undefined) {
+    return { error: "Change at least one journey detail or the notes, or enter a customer or supplier amount." };
   }
 
   const supabase = await createClient();
@@ -624,7 +667,7 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
       "id, tenant_id, brand_id, customer_id, enquiry_id, status, quote_number, public_token, currency, invoice_number, " +
         "brands(name, invoice_number_prefix), customers(contact_name, company_name, email), " +
         "enquiries(assigned_user_id), " +
-        "quote_versions!quotes_current_version_id_fkey(id, version_number, vehicle_type_id, vehicle_description, supplier_estimated_cost, selling_price, vat_rate, currency, payment_methods, customer_notes, terms_snapshot, brand_snapshot, deposit_percentage, deposit_fixed_amount, quote_line_items(sequence, description, amount, category)), " +
+        "quote_versions!quotes_current_version_id_fkey(id, version_number, vehicle_type_id, vehicle_description, supplier_estimated_cost, selling_price, vat_rate, currency, payment_methods, customer_notes, terms_snapshot, brand_snapshot, deposit_percentage, deposit_fixed_amount, original_price, discount_percent, discount_source, quote_line_items(sequence, description, amount, category)), " +
         "customer_payments(amount, verification_status)",
     )
     .eq("id", quoteId)
@@ -660,6 +703,9 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
       brand_snapshot: unknown;
       deposit_percentage: number | null;
       deposit_fixed_amount: number | null;
+      original_price: number | null;
+      discount_percent: number | null;
+      discount_source: string | null;
       quote_line_items: { sequence: number; description: string; amount: number; category: string }[];
     } | null;
     customer_payments: { amount: number; verification_status: string }[];
@@ -677,7 +723,8 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
   }
 
   const version = quote.quote_versions;
-  if (hasPriceAdjustment && !version) return { error: "This quote has no priced version." };
+  if ((hasPriceAdjustment || notesInput !== undefined) && !version) return { error: "This quote has no priced version." };
+  const notesChanged = notesInput !== undefined && !!version && notesInput !== (version.customer_notes?.trim() || null);
 
   const { data: job } = await supabase.from("jobs").select("id, status").eq("quote_id", quoteId).maybeSingle();
   // recalc_job_status rolls jobs.status up to 'completed' only once every
@@ -687,9 +734,10 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
     return { error: "This job has been completed and can no longer be edited." };
   }
 
-  // ---- Resolve which leg is being edited, if any -------------------------
-  let targetLeg: {
+  // ---- Work out the leg changes (nothing written yet) ----------------------
+  type LegRow = {
     id: string;
+    sequence: number;
     pickup_address: string;
     destination_address: string;
     pickup_date: string | null;
@@ -697,62 +745,88 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
     passenger_count: number | null;
     luggage_count: number | null;
     special_requirements: string | null;
-  } | null = null;
-  if (hasLegChange) {
-    const legQuery = supabase
+  };
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  const legUpdates: {
+    leg: LegRow;
+    update: Record<string, unknown>;
+    changes: Record<string, { from: unknown; to: unknown }>;
+    lines: string[];
+  }[] = [];
+  let multiLeg = false;
+
+  if (legEdits.length > 0) {
+    const { data: allLegs } = await supabase
       .from("enquiry_legs")
-      .select("id, pickup_address, destination_address, pickup_date, pickup_time, passenger_count, luggage_count, special_requirements")
-      .eq("enquiry_id", quote.enquiry_id);
-    const { data: leg } = input.legId ? await legQuery.eq("id", input.legId).maybeSingle() : await legQuery.eq("sequence", 1).maybeSingle();
-    if (!leg) return { error: "Journey leg not found." };
-    targetLeg = leg;
+      .select("id, sequence, pickup_address, destination_address, pickup_date, pickup_time, passenger_count, luggage_count, special_requirements")
+      .eq("enquiry_id", quote.enquiry_id)
+      .order("sequence", { ascending: true });
+    const legsById = new Map((allLegs ?? []).map((l) => [l.id, l as LegRow]));
+    multiLeg = legsById.size > 1;
+
+    for (const edit of legEdits) {
+      const leg = legsById.get(edit.legId);
+      if (!leg) return { error: "Journey leg not found." };
+      const update: Record<string, unknown> = {};
+      const legChanges: Record<string, { from: unknown; to: unknown }> = {};
+      const lines: string[] = [];
+      for (const field of LEG_FIELDS) {
+        if (!(field.key in edit.changes)) continue;
+        const to = edit.changes[field.key] ?? null;
+        const from = (leg as unknown as Record<string, unknown>)[field.column] ?? null;
+        if (to === from) continue;
+        if ((field.column === "pickup_address" || field.column === "destination_address") && !String(to ?? "").trim()) {
+          return { error: `Leg ${leg.sequence}: ${field.label.toLowerCase()} can't be empty.` };
+        }
+        update[field.column] = to;
+        const key = multiLeg ? `Leg ${leg.sequence} · ${field.column}` : field.column;
+        legChanges[key] = { from, to };
+        changes[key] = { from, to };
+        lines.push(changeLine(field.label, from, to));
+      }
+      if (Object.keys(update).length > 0) legUpdates.push({ leg, update, changes: legChanges, lines });
+    }
   }
 
-  let allocationId: string | null = null;
-  let supplierId: string | null = null;
-  let allocationStatus: string | null = null;
-  if (job && (hasLegChange || hasSupplierAdjustment)) {
-    // A multi-leg booking can be split across suppliers — one allocation per
-    // supplier, each covering a distinct subset of legs — so when a specific
-    // leg is being edited, the allocation that needs re-approval (and whose
-    // supplier gets notified) is the one actually covering THAT leg, not
-    // simply whichever allocation happens to have been created most
-    // recently. Falls back to "most recent live allocation on the job" when
-    // there's no leg in play (a supplier-payout-only edit) or that leg isn't
-    // covered by any live allocation yet.
-    let allocation: { id: string; assigned_supplier_id: string | null; status: string } | null = null;
-    if (targetLeg) {
-      const { data: links } = await supabase.from("job_allocation_legs").select("job_allocation_id").eq("enquiry_leg_id", targetLeg.id);
-      const coveringIds = (links ?? []).map((l) => l.job_allocation_id);
-      if (coveringIds.length > 0) {
-        const { data } = await supabase
-          .from("job_allocations")
-          .select("id, assigned_supplier_id, status")
-          .eq("job_id", job.id)
-          .in("id", coveringIds)
-          .not("status", "in", "(cancelled)")
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        allocation = data;
-      }
-    }
-    if (!allocation) {
-      const { data } = await supabase
-        .from("job_allocations")
-        .select("id, assigned_supplier_id, status")
-        .eq("job_id", job.id)
-        .not("status", "in", "(cancelled)")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      allocation = data;
-    }
-    allocationId = allocation?.id ?? null;
-    supplierId = allocation?.assigned_supplier_id ?? null;
-    allocationStatus = allocation?.status ?? null;
+  if (legUpdates.length === 0 && !hasPriceAdjustment && !hasSupplierAdjustment && !notesChanged) {
+    return { error: "Nothing changed — edit a journey detail or the notes, or enter a customer or supplier amount." };
   }
-  if (hasSupplierAdjustment && !allocationId) {
+
+  // ---- Which supplier allocations does this touch? -------------------------
+  // A multi-leg booking can be split across suppliers (one allocation per
+  // supplier, each covering its own legs), so each edited leg is matched to
+  // the live allocation actually covering it — that supplier is the one who
+  // re-approves and gets told. A leg no allocation covers falls back to the
+  // job's most recent live allocation, as does a payout-only edit.
+  type Alloc = { id: string; assigned_supplier_id: string | null; status: string; job_allocation_legs: { enquiry_leg_id: string }[] };
+  const affected = new Map<string, { alloc: Alloc; changes: Record<string, { from: unknown; to: unknown }>; lines: string[] }>();
+  let primary: Alloc | null = null;
+
+  if (job && (legUpdates.length > 0 || hasSupplierAdjustment)) {
+    const { data: liveAllocs } = await supabase
+      .from("job_allocations")
+      .select("id, assigned_supplier_id, status, job_allocation_legs(enquiry_leg_id)")
+      .eq("job_id", job.id)
+      .not("status", "in", "(cancelled)")
+      .order("created_at", { ascending: false });
+    const allocs = (liveAllocs ?? []) as unknown as Alloc[];
+    const fallback = allocs[0] ?? null;
+
+    for (const u of legUpdates) {
+      const covering = allocs.find((a) => a.job_allocation_legs.some((l) => l.enquiry_leg_id === u.leg.id)) ?? fallback;
+      if (!covering) continue;
+      const entry = affected.get(covering.id) ?? { alloc: covering, changes: {}, lines: [] };
+      Object.assign(entry.changes, u.changes);
+      if (multiLeg) entry.lines.push(`<b>Leg ${u.leg.sequence}</b>`);
+      entry.lines.push(...u.lines);
+      affected.set(covering.id, entry);
+    }
+    primary = affected.values().next().value?.alloc ?? fallback;
+    if (hasSupplierAdjustment && primary && !affected.has(primary.id)) {
+      affected.set(primary.id, { alloc: primary, changes: {}, lines: [] });
+    }
+  }
+  if (hasSupplierAdjustment && !primary) {
     return { error: "There's no active supplier allocation on this job to adjust." };
   }
 
@@ -761,61 +835,22 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
   // the edited job — rather than a change silently landing on a trip
   // they've already signed off on. An allocation still just 'offered' (no
   // commitment yet) or already rejected/unassigned doesn't need this.
-  const requiresSupplierReapproval =
-    (hasLegChange || hasSupplierAdjustment) &&
-    !!allocationId &&
-    (allocationStatus === "accepted_by_supplier" || allocationStatus === "confirmed");
+  const needsReapproval = (a: Alloc) => a.status === "accepted_by_supplier" || a.status === "confirmed";
 
   // ---- Journey changes ---------------------------------------------------
-  const changes: Record<string, { from: unknown; to: unknown }> = {};
-
-  if (hasLegChange) {
-    const leg = targetLeg!;
-    const legUpdate: Record<string, unknown> = {};
-    const lc = input.legChanges!;
-    if (lc.pickupAddress !== undefined && lc.pickupAddress !== leg.pickup_address) {
-      changes.pickup_address = { from: leg.pickup_address, to: lc.pickupAddress };
-      legUpdate.pickup_address = lc.pickupAddress;
-    }
-    if (lc.destinationAddress !== undefined && lc.destinationAddress !== leg.destination_address) {
-      changes.destination_address = { from: leg.destination_address, to: lc.destinationAddress };
-      legUpdate.destination_address = lc.destinationAddress;
-    }
-    if (lc.pickupDate !== undefined && lc.pickupDate !== leg.pickup_date) {
-      changes.pickup_date = { from: leg.pickup_date, to: lc.pickupDate };
-      legUpdate.pickup_date = lc.pickupDate;
-    }
-    if (lc.pickupTime !== undefined && lc.pickupTime !== leg.pickup_time) {
-      changes.pickup_time = { from: leg.pickup_time, to: lc.pickupTime };
-      legUpdate.pickup_time = lc.pickupTime;
-    }
-    if (lc.passengerCount !== undefined && lc.passengerCount !== leg.passenger_count) {
-      changes.passenger_count = { from: leg.passenger_count, to: lc.passengerCount };
-      legUpdate.passenger_count = lc.passengerCount;
-    }
-    if (lc.luggageCount !== undefined && lc.luggageCount !== leg.luggage_count) {
-      changes.luggage_count = { from: leg.luggage_count, to: lc.luggageCount };
-      legUpdate.luggage_count = lc.luggageCount;
-    }
-    if (lc.specialRequirements !== undefined && lc.specialRequirements !== leg.special_requirements) {
-      changes.special_requirements = { from: leg.special_requirements, to: lc.specialRequirements };
-      legUpdate.special_requirements = lc.specialRequirements;
-    }
-
-    if (Object.keys(legUpdate).length > 0) {
-      const { error: legError } = await supabase.from("enquiry_legs").update(legUpdate).eq("id", leg.id);
-      if (legError) return { error: legError.message };
-    }
+  for (const u of legUpdates) {
+    const { error: legError } = await supabase.from("enquiry_legs").update(u.update).eq("id", u.leg.id);
+    if (legError) return { error: legError.message };
   }
 
-  // ---- Price adjustment (new quote_versions row) -------------------------
+  // ---- New quote version (price and/or notes changed) ----------------------
   let newVersionId: string | null = null;
   let newSellingPrice: number | null = null;
   let refundId: string | null = null;
   let newStatus = quote.status;
 
-  if (hasPriceAdjustment && version) {
-    const adjustment = round2(input.priceAdjustment!);
+  if ((hasPriceAdjustment || notesChanged) && version) {
+    const adjustment = hasPriceAdjustment ? round2(input.priceAdjustment!) : 0;
     newSellingPrice = round2(version.selling_price + adjustment);
     if (newSellingPrice < 0) return { error: "This adjustment would make the price negative." };
 
@@ -843,97 +878,107 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
         vat_rate: version.vat_rate,
         currency: version.currency,
         payment_methods: version.payment_methods,
-        customer_notes: version.customer_notes,
+        customer_notes: notesChanged ? notesInput : version.customer_notes,
         terms_snapshot: version.terms_snapshot,
         brand_snapshot: version.brand_snapshot,
-        // Deposit terms deliberately not carried forward — after an
-        // amendment the new balance is simply "pay the new total", so a
-        // stale deposit_percentage from the original version can't end up
-        // hiding it (see the migration's comment).
-        deposit_percentage: null,
-        deposit_fixed_amount: null,
+        // A price change drops the deposit terms — after it the balance is
+        // simply "pay the new total", so a stale deposit_percentage from the
+        // original version can't end up hiding it (see 0067). It also ends
+        // any Special Deal, since the struck-through price no longer applies.
+        // A notes-only edit keeps all of them exactly as they were.
+        deposit_percentage: hasPriceAdjustment ? null : version.deposit_percentage,
+        deposit_fixed_amount: hasPriceAdjustment ? null : version.deposit_fixed_amount,
+        original_price: hasPriceAdjustment ? null : version.original_price,
+        discount_percent: hasPriceAdjustment ? null : version.discount_percent,
+        discount_source: hasPriceAdjustment ? null : version.discount_source,
         created_by: actor.id,
-      })
+      } as never)
       .select("id")
       .single();
     if (versionError || !newVersion) return { error: versionError?.message ?? "Could not create the new version." };
-    newVersionId = newVersion.id;
+    newVersionId = (newVersion as { id: string }).id;
 
-    // Carries the old itemisation forward plus one new line for the
-    // amendment itself, so the invoice still reads as a full breakdown
-    // instead of losing its history.
+    // Carries the old itemisation forward (plus one new line for a price
+    // adjustment), so the invoice still reads as a full breakdown.
     const carriedItems = (version.quote_line_items ?? []).map((li) => ({
       tenant_id: actor.tenant_id,
-      quote_version_id: newVersionId,
+      quote_version_id: newVersionId!,
       sequence: li.sequence,
       description: li.description,
       amount: li.amount,
       category: li.category,
     }));
     const nextSequence = carriedItems.length > 0 ? Math.max(...carriedItems.map((i) => i.sequence)) + 1 : 1;
-    await supabase.from("quote_line_items").insert([
-      ...carriedItems,
-      {
-        tenant_id: actor.tenant_id,
-        quote_version_id: newVersionId,
-        sequence: nextSequence,
-        description: `Booking update: ${reason}`.slice(0, 200),
-        amount: adjustment,
-        category: "other",
-      },
-    ]);
+    const newItems = hasPriceAdjustment
+      ? [
+          ...carriedItems,
+          {
+            tenant_id: actor.tenant_id,
+            quote_version_id: newVersionId!,
+            sequence: nextSequence,
+            description: `Booking update: ${reason}`.slice(0, 200),
+            amount: adjustment,
+            category: "other",
+          },
+        ]
+      : carriedItems;
+    if (newItems.length > 0) await supabase.from("quote_line_items").insert(newItems as never);
 
     const { error: quoteVersionUpdateError } = await supabase.from("quotes").update({ current_version_id: newVersionId }).eq("id", quoteId);
     if (quoteVersionUpdateError) return { error: quoteVersionUpdateError.message };
 
-    changes.selling_price = { from: version.selling_price, to: newSellingPrice };
+    if (notesChanged) changes.notes_to_customer = { from: version.customer_notes, to: notesInput };
 
-    const totalPaidVerified = round2(
-      quote.customer_payments.filter((p) => p.verification_status === "verified").reduce((sum, p) => sum + Number(p.amount), 0),
-    );
-    const newBalance = round2(newSellingPrice - totalPaidVerified);
+    if (hasPriceAdjustment) {
+      changes.selling_price = { from: version.selling_price, to: newSellingPrice };
 
-    if (newBalance > 0.01 && quote.status === "paid") {
-      newStatus = "partially_paid";
-      await supabase.from("quotes").update({ status: "partially_paid" }).eq("id", quoteId);
-      await supabase.from("quote_events").insert({ quote_id: quoteId, event: "partially_paid" });
-    } else if (newBalance <= 0.01 && totalPaidVerified > 0 && adjustment < 0) {
-      // Mirror of the branch above — a reduction that clears the balance on
-      // a quote an earlier increase knocked back to partially_paid puts it
-      // back to paid. Its invoice number and job survived that round trip,
-      // so only the status needs restoring (no finalize/receipt re-run).
-      if (quote.status === "partially_paid") {
-        newStatus = "paid";
-        await supabase.from("quotes").update({ status: "paid" }).eq("id", quoteId);
-        await supabase.from("quote_events").insert({ quote_id: quoteId, event: "paid" });
-      }
-      // The reduction leaves the customer having paid more than the new
-      // total — record it as a pending refund via the same table/flow
-      // cancelBookingAction already uses, rather than inventing a second one.
-      const overpaid = round2(totalPaidVerified - newSellingPrice);
-      if (overpaid > 0.01) {
-        const { data: refund } = await supabase
-          .from("refunds")
-          .insert({
-            tenant_id: actor.tenant_id,
-            quote_id: quoteId,
-            amount: overpaid,
-            currency: quote.currency,
-            reason: `Booking update: ${reason}`,
-            requested_by: actor.id,
-          })
-          .select("id")
-          .single();
-        refundId = refund?.id ?? null;
+      const totalPaidVerified = round2(
+        quote.customer_payments.filter((p) => p.verification_status === "verified").reduce((sum, p) => sum + Number(p.amount), 0),
+      );
+      const newBalance = round2(newSellingPrice - totalPaidVerified);
+
+      if (newBalance > 0.01 && quote.status === "paid") {
+        newStatus = "partially_paid";
+        await supabase.from("quotes").update({ status: "partially_paid" }).eq("id", quoteId);
+        await supabase.from("quote_events").insert({ quote_id: quoteId, event: "partially_paid" });
+      } else if (newBalance <= 0.01 && totalPaidVerified > 0 && adjustment < 0) {
+        // Mirror of the branch above — a reduction that clears the balance on
+        // a quote an earlier increase knocked back to partially_paid puts it
+        // back to paid. Its invoice number and job survived that round trip,
+        // so only the status needs restoring (no finalize/receipt re-run).
+        if (quote.status === "partially_paid") {
+          newStatus = "paid";
+          await supabase.from("quotes").update({ status: "paid" }).eq("id", quoteId);
+          await supabase.from("quote_events").insert({ quote_id: quoteId, event: "paid" });
+        }
+        // The reduction leaves the customer having paid more than the new
+        // total — record it as a pending refund via the same table/flow
+        // cancelBookingAction already uses, rather than inventing a second one.
+        const overpaid = round2(totalPaidVerified - newSellingPrice);
+        if (overpaid > 0.01) {
+          const { data: refund } = await supabase
+            .from("refunds")
+            .insert({
+              tenant_id: actor.tenant_id,
+              quote_id: quoteId,
+              amount: overpaid,
+              currency: quote.currency,
+              reason: `Booking update: ${reason}`,
+              requested_by: actor.id,
+            })
+            .select("id")
+            .single();
+          refundId = refund?.id ?? null;
+        }
       }
     }
   }
 
   // ---- Supplier adjustment -------------------------------------------------
-  if (hasSupplierAdjustment && allocationId) {
+  if (hasSupplierAdjustment && primary) {
     const { error: adjError } = await supabase.from("job_allocation_adjustments").insert({
       tenant_id: actor.tenant_id,
-      job_allocation_id: allocationId,
+      job_allocation_id: primary.id,
       amount: round2(input.supplierAdjustment!.amount),
       reason: input.supplierAdjustment!.note?.trim() || reason,
       created_by: actor.id,
@@ -941,31 +986,30 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
     if (adjError) return { error: adjError.message };
   }
 
-  // ---- Pull the job back to "pending" if the supplier already committed ----
+  // ---- Pull each committed supplier back to "pending" ----------------------
   // Their original accept/confirm was for the trip as it stood then — an
-  // edited leg or payout needs their eyes again before anything proceeds,
-  // rather than quietly keeping their old sign-off. Approve/reject lives on
-  // their own dashboard (see approveAmendedAllocationAction /
-  // rejectAmendedAllocationAction in app/supplier/dashboard/actions.ts); a
-  // rejection frees the job straight back to dispatch (recalc_job_status
-  // rolls it to 'rejected_by_supplier', and the existing "re-offer a
-  // rejected allocation" flow on Dispatch takes it from there).
-  if (requiresSupplierReapproval) {
-    const { error: pendingError } = await supabase
-      .from("job_allocations")
-      .update({ status: "pending_reapproval" })
-      .eq("id", allocationId!);
+  // edited leg or payout needs their eyes again before anything proceeds.
+  // Approve/reject lives on their own dashboard (approveAmendedAllocationAction
+  // / rejectAmendedAllocationAction in app/supplier/dashboard/actions.ts); a
+  // rejection frees the job straight back to dispatch.
+  for (const { alloc } of affected.values()) {
+    if (!needsReapproval(alloc)) continue;
+    const { error: pendingError } = await supabase.from("job_allocations").update({ status: "pending_reapproval" }).eq("id", alloc.id);
     if (pendingError) return { error: pendingError.message };
   }
 
-  // ---- Amendment record ----------------------------------------------------
+  // ---- Amendment records ---------------------------------------------------
+  // One row for the edit as a whole (tied to the primary allocation, if any).
+  // When the edit also touched legs another supplier covers, that supplier's
+  // allocation gets its own row carrying just its legs' changes — it's what
+  // their dashboard shows them and what their approve/reject updates.
   const { data: amendment } = await supabase
     .from("booking_amendments")
     .insert({
       tenant_id: actor.tenant_id,
       quote_id: quoteId,
       job_id: job?.id ?? null,
-      job_allocation_id: allocationId,
+      job_allocation_id: primary?.id ?? null,
       created_by: actor.id,
       reason,
       changes,
@@ -976,10 +1020,31 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
       refund_id: refundId,
       supplier_adjustment_amount: hasSupplierAdjustment ? input.supplierAdjustment!.amount : null,
       supplier_adjustment_note: hasSupplierAdjustment ? input.supplierAdjustment!.note : null,
-      supplier_approval_status: requiresSupplierReapproval ? "pending" : "not_required",
+      supplier_approval_status: primary && affected.has(primary.id) && needsReapproval(primary) ? "pending" : "not_required",
     })
     .select("id")
     .single();
+  const amendmentIdByAlloc = new Map<string, string>();
+  if (amendment?.id && primary) amendmentIdByAlloc.set(primary.id, amendment.id);
+
+  for (const entry of affected.values()) {
+    if (entry.alloc.id === primary?.id) continue;
+    const { data: extra } = await supabase
+      .from("booking_amendments")
+      .insert({
+        tenant_id: actor.tenant_id,
+        quote_id: quoteId,
+        job_id: job?.id ?? null,
+        job_allocation_id: entry.alloc.id,
+        created_by: actor.id,
+        reason,
+        changes: entry.changes,
+        supplier_approval_status: needsReapproval(entry.alloc) ? "pending" : "not_required",
+      })
+      .select("id")
+      .single();
+    if (extra?.id) amendmentIdByAlloc.set(entry.alloc.id, extra.id);
+  }
 
   await recordAudit({
     tenantId: actor.tenant_id,
@@ -992,64 +1057,104 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
     reason,
   });
 
-  // ---- Notifications ---------------------------------------------------
-  const changesSummary = Object.entries(changes)
-    .filter(([key]) => key !== "selling_price")
-    .map(([key, { from, to }]) => `${key.replaceAll("_", " ")}: ${from ?? "—"} → ${to ?? "—"}`)
-    .join("<br />");
+  // ---- Notify the customer (one email for the whole edit) ------------------
+  const customerLines: string[] = [];
+  for (const u of legUpdates) {
+    if (multiLeg) customerLines.push(`<b>Leg ${u.leg.sequence}</b>`);
+    customerLines.push(...u.lines);
+  }
+  if (notesChanged) {
+    customerLines.push(notesInput ? `<b>Notes</b><br />${escapeHtml(notesInput).replaceAll("\n", "<br />")}` : "<b>Notes</b> removed");
+  }
+  const customerSummary = customerLines.join("<br />");
 
   const customer = quote.customers;
   const brand = quote.brands;
+  const link = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/q/${quote.public_token}`;
   // Surfaced to the caller as a non-blocking warning — the edit itself has
   // already been saved by this point, so a mail failure shouldn't look like
-  // the whole action failed, but it also shouldn't be invisible (previously
-  // it was: swallowed with no logging and no way for staff to know a
-  // customer/supplier never actually heard about the change).
+  // the whole action failed, but it also shouldn't be invisible.
   let notifyWarning: string | null = null;
   let notifiedCustomerAt: string | null = null;
+  const customerFacing = legUpdates.length > 0 || hasPriceAdjustment || notesChanged;
   // A draft has never been sent to the customer — they don't know this
   // quote exists yet, so an "updated" email would be news to them for the
-  // wrong reason. Notify only once they've actually seen/acted on it.
-  if ((hasLegChange || hasPriceAdjustment) && customer?.email && quote.status !== "draft") {
-    const totalPaidVerifiedNow = round2(
-      quote.customer_payments.filter((p) => p.verification_status === "verified").reduce((sum, p) => sum + Number(p.amount), 0),
-    );
-    const newBalanceForEmail = Math.max(0, round2((newSellingPrice ?? version?.selling_price ?? 0) - totalPaidVerifiedNow));
-
-    const invoicePdf = await generateInvoicePdf(supabase, quoteId).catch(() => null);
-    if (invoicePdf && quote.invoice_number) {
-      await persistGeneratedPdf(supabase, {
+  // wrong reason.
+  if (input.notifyCustomer !== false && customerFacing && quote.status !== "draft") {
+    let result: { error: string | null };
+    if (!customer?.email) {
+      result = { error: "No email address on file for this customer." };
+    } else if (QUOTE_UPDATE_STATUSES.includes(quote.status)) {
+      // Same quote number, same link — the customer's quote page and PDF
+      // always show the current version, so this replaces the old one
+      // rather than adding another quote to their inbox.
+      const quotePdf = await generateQuotePdf(supabase, quoteId).catch(() => null);
+      result = await renderAndSendTemplate(supabase, {
         tenantId: actor.tenant_id,
-        uploadedBy: actor.id,
-        docType: "invoice",
-        label: `Invoice ${quote.invoice_number} (updated)`,
-        fileName: `${quote.invoice_number}.pdf`,
-        quoteId,
-        pdf: invoicePdf,
+        key: "quote_updated",
+        to: customer.email,
+        variables: {
+          customer_name: customer.company_name || customer.contact_name || "Customer",
+          quote_number: quote.quote_number,
+          brand_name: brand?.name ?? "",
+          reason: escapeHtml(reason),
+          changes_summary: customerSummary || "Your quote's details have been revised.",
+          link,
+        },
+        senderId: actor.id,
+      });
+      if (!result.error && quotePdf) {
+        await persistGeneratedPdf(supabase, {
+          tenantId: actor.tenant_id,
+          uploadedBy: actor.id,
+          docType: "quote",
+          label: `Quote ${quote.quote_number} (updated)`,
+          fileName: `${quote.quote_number}.pdf`,
+          quoteId,
+          pdf: quotePdf,
+        });
+      }
+    } else {
+      const totalPaidVerifiedNow = round2(
+        quote.customer_payments.filter((p) => p.verification_status === "verified").reduce((sum, p) => sum + Number(p.amount), 0),
+      );
+      const newBalanceForEmail = Math.max(0, round2((newSellingPrice ?? version?.selling_price ?? 0) - totalPaidVerifiedNow));
+
+      const invoicePdf = await generateInvoicePdf(supabase, quoteId).catch(() => null);
+      if (invoicePdf && quote.invoice_number) {
+        await persistGeneratedPdf(supabase, {
+          tenantId: actor.tenant_id,
+          uploadedBy: actor.id,
+          docType: "invoice",
+          label: `Invoice ${quote.invoice_number} (updated)`,
+          fileName: `${quote.invoice_number}.pdf`,
+          quoteId,
+          pdf: invoicePdf,
+        });
+      }
+
+      result = await renderAndSendTemplate(supabase, {
+        tenantId: actor.tenant_id,
+        key: "booking_amended",
+        to: customer.email,
+        variables: {
+          customer_name: customer.company_name || customer.contact_name || "Customer",
+          quote_number: quote.quote_number,
+          brand_name: brand?.name ?? "",
+          reason: escapeHtml(reason),
+          changes_summary: customerSummary,
+          currency: quote.currency,
+          adjustment_amount: hasPriceAdjustment ? Number(input.priceAdjustment).toFixed(2) : "0.00",
+          new_balance: newBalanceForEmail.toFixed(2),
+          link,
+        },
+        attachments:
+          invoicePdf && quote.invoice_number
+            ? [{ filename: `${quote.invoice_number}.pdf`, content: invoicePdf, contentType: "application/pdf" }]
+            : undefined,
+        senderId: actor.id,
       });
     }
-
-    const result = await renderAndSendTemplate(supabase, {
-      tenantId: actor.tenant_id,
-      key: "booking_amended",
-      to: customer.email,
-      variables: {
-        customer_name: customer.company_name || customer.contact_name || "Customer",
-        quote_number: quote.quote_number,
-        brand_name: brand?.name ?? "",
-        reason,
-        changes_summary: changesSummary,
-        currency: quote.currency,
-        adjustment_amount: hasPriceAdjustment ? Number(input.priceAdjustment).toFixed(2) : "0.00",
-        new_balance: newBalanceForEmail.toFixed(2),
-        link: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/q/${quote.public_token}`,
-      },
-      attachments:
-        invoicePdf && quote.invoice_number
-          ? [{ filename: `${quote.invoice_number}.pdf`, content: invoicePdf, contentType: "application/pdf" }]
-          : undefined,
-      senderId: actor.id,
-    });
     if (!result.error) {
       notifiedCustomerAt = new Date().toISOString();
     } else {
@@ -1058,47 +1163,59 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
     }
   }
 
-  let notifiedSupplierAt: string | null = null;
-  if ((hasLegChange || hasSupplierAdjustment) && supplierId) {
-    const { data: supplier } = await supabase.from("suppliers").select("name, email").eq("id", supplierId).maybeSingle();
-    if (supplier?.email) {
-      const payoutNote = hasSupplierAdjustment
+  // ---- Notify each affected supplier ---------------------------------------
+  // Each supplier only hears about the legs they cover. Notes to the
+  // customer aren't sent to suppliers.
+  const supplierNotifiedAt = new Map<string, string>();
+  for (const entry of affected.values()) {
+    const supplierId = entry.alloc.assigned_supplier_id;
+    if (!supplierId) continue;
+    const isPrimary = entry.alloc.id === primary?.id;
+    const payoutNote =
+      isPrimary && hasSupplierAdjustment
         ? `Your payout has been adjusted by ${quote.currency} ${Number(input.supplierAdjustment!.amount).toFixed(2)}.`
         : "";
-      // Once they've committed to a job, an edit needs an explicit re-approve
-      // — not just an FYI — so it gets its own template and sends them
-      // straight to the allocation's own approve/reject buttons rather than
-      // the generic dashboard.
-      const result = await renderAndSendTemplate(supabase, {
-        tenantId: actor.tenant_id,
-        key: requiresSupplierReapproval ? "job_reapproval_required" : "job_amended",
-        to: supplier.email,
-        variables: {
-          supplier_name: supplier.name,
-          quote_number: quote.quote_number,
-          brand_name: brand?.name ?? "",
-          reason,
-          changes_summary: changesSummary,
-          payout_note: payoutNote,
-          link: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/supplier/dashboard${allocationId ? `/${allocationId}` : ""}`,
-        },
-      });
-      if (!result.error) {
-        notifiedSupplierAt = new Date().toISOString();
-      } else {
-        console.error(`amendBookingAction: failed to email supplier for quote ${quoteId}: ${result.error}`);
-        notifyWarning = notifyWarning
-          ? `${notifyWarning} The supplier couldn't be emailed either: ${result.error}`
-          : `The change was saved, but the supplier couldn't be emailed: ${result.error}`;
-      }
+    if (entry.lines.length === 0 && !payoutNote) continue;
+
+    const { data: supplier } = await supabase.from("suppliers").select("name, email").eq("id", supplierId).maybeSingle();
+    if (!supplier?.email) continue;
+    // Once they've committed to a job, an edit needs an explicit re-approve
+    // — not just an FYI — so it gets its own template and sends them
+    // straight to the allocation's own approve/reject buttons.
+    const result = await renderAndSendTemplate(supabase, {
+      tenantId: actor.tenant_id,
+      key: needsReapproval(entry.alloc) ? "job_reapproval_required" : "job_amended",
+      to: supplier.email,
+      variables: {
+        supplier_name: supplier.name,
+        quote_number: quote.quote_number,
+        brand_name: brand?.name ?? "",
+        reason: escapeHtml(reason),
+        changes_summary: entry.lines.join("<br />"),
+        payout_note: payoutNote,
+        link: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/supplier/dashboard/${entry.alloc.id}`,
+      },
+    });
+    if (!result.error) {
+      supplierNotifiedAt.set(entry.alloc.id, new Date().toISOString());
+    } else {
+      console.error(`amendBookingAction: failed to email supplier ${supplierId} for quote ${quoteId}: ${result.error}`);
+      notifyWarning = notifyWarning
+        ? `${notifyWarning} A supplier couldn't be emailed either: ${result.error}`
+        : `The change was saved, but a supplier couldn't be emailed: ${result.error}`;
     }
   }
 
-  if (amendment?.id && (notifiedCustomerAt || notifiedSupplierAt)) {
+  if (amendment?.id && (notifiedCustomerAt || (primary && supplierNotifiedAt.has(primary.id)))) {
     await supabase
       .from("booking_amendments")
-      .update({ customer_notified_at: notifiedCustomerAt, supplier_notified_at: notifiedSupplierAt })
+      .update({ customer_notified_at: notifiedCustomerAt, supplier_notified_at: primary ? (supplierNotifiedAt.get(primary.id) ?? null) : null })
       .eq("id", amendment.id);
+  }
+  for (const [allocId, at] of supplierNotifiedAt) {
+    if (allocId === primary?.id) continue;
+    const rowId = amendmentIdByAlloc.get(allocId);
+    if (rowId) await supabase.from("booking_amendments").update({ supplier_notified_at: at }).eq("id", rowId);
   }
 
   revalidatePath("/quotes");
@@ -1109,7 +1226,7 @@ export async function amendBookingAction(quoteId: string, input: AmendBookingInp
   revalidatePath("/accounting/customer-payments");
   revalidatePath("/accounting/supplier-payments");
 
-  return { error: null, warning: notifyWarning };
+  return { error: null, warning: notifyWarning, customerEmailed: !!notifiedCustomerAt };
 }
 
 /** Finance confirms a cancellation's pending refund has actually been paid out. */

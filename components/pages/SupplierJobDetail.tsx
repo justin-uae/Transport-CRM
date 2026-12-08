@@ -217,10 +217,10 @@ export function SupplierJobDetail({
               {pendingAmendment && (
                 <div className="mt-3 rounded-xl bg-white/70 p-3 text-sm">
                   <p className="font-bold text-slate-700">Reason given: {pendingAmendment.reason}</p>
-                  {Object.entries(pendingAmendment.changes).filter(([key]) => key !== "selling_price").length > 0 && (
+                  {Object.entries(pendingAmendment.changes).filter(([key]) => key !== "selling_price" && key !== "notes_to_customer").length > 0 && (
                     <ul className="mt-2 space-y-0.5 text-xs text-slate-600">
                       {Object.entries(pendingAmendment.changes)
-                        .filter(([key]) => key !== "selling_price")
+                        .filter(([key]) => key !== "selling_price" && key !== "notes_to_customer")
                         .map(([key, { from, to }]) => (
                           <li key={key}>
                             <span className="capitalize">{key.replaceAll("_", " ")}</span>: {String(from ?? "—")} →{" "}

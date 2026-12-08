@@ -54,7 +54,7 @@ export interface JobDetailRow {
     currency: string;
     customers: { company_name: string | null; contact_name: string; phone: string | null; whatsapp: string | null; email: string | null } | null;
     enquiries: { assigned_user_id: string | null; enquiry_legs: DispatchLeg[] } | null;
-    quote_versions: { selling_price: number; supplier_estimated_cost: number | null } | null;
+    quote_versions: { selling_price: number; supplier_estimated_cost: number | null; customer_notes: string | null } | null;
     profiles: { full_name: string } | null;
   } | null;
 }
@@ -787,6 +787,7 @@ export function DispatchJobDetail({
                     currency={currency}
                     canEdit={canEditBooking}
                     legs={editableLegs}
+                    customerNotes={job.quotes.quote_versions?.customer_notes ?? null}
                     className="rounded-xl border px-3 py-1.5 text-xs font-bold"
                   />
                 )}
