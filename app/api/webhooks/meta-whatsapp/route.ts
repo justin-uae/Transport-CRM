@@ -54,6 +54,12 @@ export async function POST(request: NextRequest) {
   }
   if (!body?.entry) return NextResponse.json({ ok: true });
 
+  // Shows in the server logs that Meta itself is delivering (360dialog can be
+  // live alongside it, and both store messages identically). Counts only.
+  const ours = body.entry.flatMap((e) => e.changes ?? []).filter((c) => c.value?.metadata?.phone_number_id === phoneNumberId);
+  const received = ours.reduce((n, c) => n + (c.value.messages?.length ?? 0), 0);
+  if (received > 0) console.log(`meta-whatsapp webhook: received ${received} message(s) from Meta`);
+
   const admin = createAdminClient();
   const { data: brand, error } = await admin.from("brands").select("id, tenant_id, name").eq("slug", brandSlug).maybeSingle();
   if (error || !brand) {
