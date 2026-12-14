@@ -64,6 +64,18 @@ function londonParts(date: Date) {
   return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour") % 24, minute: get("minute") };
 }
 
+/** The UK calendar day a moment falls on, as "YYYY-MM-DD". */
+export function londonDateIso(date: Date): string {
+  const { year, month, day } = londonParts(date);
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+/** The exact moment a UK calendar day starts — 23:00 UTC the evening before during British Summer Time. */
+export function londonDayStart(dayIso: string): Date {
+  const utcMidnight = new Date(`${dayIso}T00:00:00Z`);
+  return new Date(utcMidnight.getTime() - londonParts(utcMidnight).hour * 60 * 60 * 1000);
+}
+
 function ordinal(day: number): string {
   if (day >= 11 && day <= 13) return `${day}th`;
   switch (day % 10) {
@@ -164,7 +176,5 @@ export function formatDateAndTime(dateValue: string, timeValue: string | null | 
  */
 export function isPastDate(value: string | null | undefined): boolean {
   if (!value) return false;
-  const { year, month, day } = londonParts(new Date());
-  const todayIso = `${year}-${pad2(month)}-${pad2(day)}`;
-  return value.slice(0, 10) < todayIso;
+  return value.slice(0, 10) < londonDateIso(new Date());
 }

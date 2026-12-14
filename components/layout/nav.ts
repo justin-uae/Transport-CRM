@@ -25,6 +25,7 @@ import {
   TriangleAlert,
   Settings,
   CreditCard,
+  PoundSterling,
   type LucideIcon,
 } from "lucide-react";
 import { PERMISSIONS, type PermissionKey } from "@/lib/permissionKeys";
@@ -86,6 +87,8 @@ const WORKSPACE = [PERMISSIONS.GENERAL_WORKSPACE_ACCESS];
 
 export const NAV: NavItem[] = [
   { label: "Control Centre", href: "/dashboard", icon: LayoutDashboard, anyOf: WORKSPACE },
+  // Every salesperson's figures side by side — Master Admin only, not Sales Managers.
+  { label: "Sales", href: "/sales", icon: PoundSterling, group: "sales", masterAdminOnly: true },
   {
     label: "Customer Leads",
     href: "/leads",

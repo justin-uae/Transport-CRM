@@ -49,9 +49,9 @@ export function StaffShell({
   return (
     <ToastProvider>
       <AttendanceProvider initialState={initialAttendance}>
-        <div className="min-h-screen bg-appbg text-slate-800">
+        <div className="min-h-screen bg-appbg text-slate-800 print:bg-white">
           {impersonation && <ImpersonationBanner targetName={impersonation.targetName} adminName={impersonation.adminName} />}
-          <div inert={locked} className={locked ? "opacity-40" : undefined}>
+          <div inert={locked} className={"print:hidden" + (locked ? " opacity-40" : "")}>
             <Sidebar
               mobileOpen={mobileOpen}
               onCloseMobile={() => setMobileOpen(false)}
@@ -62,17 +62,19 @@ export function StaffShell({
               navCounts={navCounts}
             />
           </div>
-          <main className="lg:pl-72">
-            <Header
-              onOpenMobile={() => setMobileOpen(true)}
-              brands={brands}
-              activeBrandId={activeBrandId}
-              canCreateQuote={canCreateQuote}
-              canAddLead={canAddLead}
-              locked={locked}
-            />
+          <main className="lg:pl-72 print:pl-0">
+            <div className="contents print:hidden">
+              <Header
+                onOpenMobile={() => setMobileOpen(true)}
+                brands={brands}
+                activeBrandId={activeBrandId}
+                canCreateQuote={canCreateQuote}
+                canAddLead={canAddLead}
+                locked={locked}
+              />
+            </div>
             {locked && <ClockInGate />}
-            <div inert={locked} className={"p-4 md:p-6 xl:p-8" + (locked ? " select-none opacity-40" : "")}>
+            <div inert={locked} className={"p-4 md:p-6 xl:p-8 print:p-0" + (locked ? " select-none opacity-40" : "")}>
               {children}
             </div>
           </main>
