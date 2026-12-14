@@ -38,7 +38,7 @@ export function takeoverSettingsFrom(row: Record<string, unknown> | null): Whats
 }
 
 /**
- * Called by the 360dialog webhook for every new inbound message: creates or
+ * Called by the WhatsApp webhook for every new inbound message: creates or
  * refreshes the contact's conversation row (the realtime update is what
  * pops the "take over" alert for sales users), and — if nobody owns the
  * chat yet — hands it to the sales user who last quoted this number.

@@ -28,7 +28,7 @@ type Admin = SupabaseClient<Database>;
 // its own tag so the lead's own Assignment history timeline (see
 // LeadAssignmentHistory.tsx) can tell them apart:
 // - "whatsapp_lead" — a brand-new lead captured over WhatsApp (see the
-//   360dialog webhook), fired instantly at creation, tenant-gated on
+//   WhatsApp webhook), fired instantly at creation, tenant-gated on
 //   tenants.whatsapp_auto_quote_enabled (0094_whatsapp_auto_quote.sql).
 // - "manual_assign" — a Master Admin/Sales Manager explicitly assigning a
 //   lead to the AI role's profile (assignLeadAction), fired instantly
@@ -697,7 +697,7 @@ const INSTANT_SOURCE_CONFIG: Record<InstantQuoteSource, { flag: "website_auto_qu
 
 /**
  * Instant AI quote for a brand-new website / email / manually-added lead —
- * the same thing the 360dialog webhook does for a new WhatsApp lead, gated
+ * the same thing the WhatsApp webhook does for a new WhatsApp lead, gated
  * on that source's own switch (Settings -> AI Assistant, see
  * 0106_instant_auto_quote_sources.sql). Same pricing engine, same email +
  * WhatsApp send (alsoSendWhatsApp), same guards as an assign-to-AI: a lead

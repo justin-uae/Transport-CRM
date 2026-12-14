@@ -676,7 +676,7 @@ export interface WhatsAppConversation {
   /** How the owner got it: a popup takeover, auto-assigned because they quoted this number, or set by Master Admin. */
   owner_source: "takeover" | "quoted" | "admin" | null;
   owned_at: string | null;
-  /** True while a human has the chat — the 360dialog webhook doesn't run the AI. */
+  /** True while a human has the chat — the WhatsApp webhook doesn't run the AI. */
   ai_paused: boolean;
   last_inbound_at: string | null;
   last_inbound_preview: string | null;

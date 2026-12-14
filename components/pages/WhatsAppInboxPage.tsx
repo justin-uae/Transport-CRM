@@ -274,7 +274,7 @@ export function WhatsAppInboxPage({
               {
                 heading: "What this page is",
                 body: [
-                  "A synced log of every inbound and outbound WhatsApp message on your connected number (via 360dialog) — automated intake prompts and staff-typed replies both show up here, threaded by contact.",
+                  "A synced log of every inbound and outbound WhatsApp message on your connected number — automated intake prompts and staff-typed replies both show up here, threaded by contact.",
                 ],
               },
               {

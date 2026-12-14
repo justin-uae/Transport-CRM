@@ -2,7 +2,7 @@ import "server-only";
 import { runAiStructuredTask, type AiModelChoice } from "@/lib/aiProviders";
 
 // AI-driven replacement for the old fixed-step WhatsApp Q&A
-// (app/api/webhooks/360dialog/route.ts). Each inbound message is answered
+// (lib/whatsappInbound.ts). Each inbound message is answered
 // by an AI call (provider/model configurable per-tenant, Settings -> AI
 // Models — see lib/aiProviders.ts) that both carries on a natural
 // conversation and extracts the cumulative trip details gathered so far —
@@ -243,7 +243,7 @@ export async function runIntakeTurn(
     finished one. All seven fields are required to be non-null — email and
     notes just need to have been explicitly set (even to "None"), since null
     in either means the model never actually asked. createLeadFromSession
-    (app/api/webhooks/360dialog/route.ts) is what turns a literal "None" back
+    (lib/whatsappInbound.ts) is what turns a literal "None" back
     into a real null before it ever reaches the customer/lead record — this
     check only cares that the question was asked, not what the answer was. */
 export function hasRequiredTripFields(collected: CollectedTrip): boolean {

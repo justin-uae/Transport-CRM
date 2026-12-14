@@ -127,7 +127,7 @@ function EmailAccountForm({
   function runTest() {
     setTestResult(null);
     startTest(async () => {
-      const result = await testEmailConnectionAction(currentValues());
+      const result = await testEmailConnectionAction(userId, currentValues());
       setTestResult(result);
     });
   }

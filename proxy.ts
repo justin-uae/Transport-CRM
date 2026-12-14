@@ -19,6 +19,7 @@ const PUBLIC_PATHS = [
   "/api/stripe/webhook",
   "/api/cron",
   "/api/webhooks/360dialog",
+  "/api/webhooks/meta-whatsapp",
 ];
 
 /** Most specific (longest-href) NAV item whose route this path falls under, if any — mirrors the highlighting logic in Sidebar.tsx. Paths matching no NAV item (settings/*, api/*, ...) are left to their own page/layout-level gates. */

@@ -11,7 +11,7 @@ import { requireProfile } from "@/lib/auth";
 import { hasPermission, permissionsUserTag, PERMISSIONS } from "@/lib/permissions";
 import { brandsUserTag } from "@/lib/brand";
 import { recordAudit } from "@/lib/audit";
-import { encryptSecret } from "@/lib/crypto";
+import { encryptSecret, decryptSecret } from "@/lib/crypto";
 import { renderAndSendTemplate } from "@/lib/emailTemplates";
 import type { ProfileStatus, EmailSecurity } from "@/lib/supabase/database.types";
 import { regionGeoFields } from "@/lib/geoLocate";
@@ -448,9 +448,33 @@ export async function disconnectEmailAccountAction(userId: string) {
  * Tries connecting with the values currently in the form, before they're
  * saved — surfaces a typo'd host/port/password immediately instead of at
  * the next cron sync. Never persists anything.
+ *
+ * A blank password box means "use the saved one", same as saving does — so
+ * for an existing mailbox the saved password is decrypted here, server-side
+ * only, rather than testing with an empty password (which used to fail with
+ * "No password configured" / "Missing credentials for PLAIN" even when the
+ * saved password was fine).
  */
-export async function testEmailConnectionAction(data: EmailAccountInput) {
-  await requireUserManager();
+export async function testEmailConnectionAction(userId: string, input: EmailAccountInput) {
+  const actor = await requireUserManager();
+  const data = { ...input };
+
+  if (!data.imapPassword || !data.smtpPassword) {
+    const supabase = await createClient();
+    const { data: existing } = await supabase
+      .from("email_accounts")
+      .select("tenant_id, imap_password_enc, smtp_password_enc")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (existing && existing.tenant_id === actor.tenant_id) {
+      try {
+        if (!data.imapPassword && existing.imap_password_enc) data.imapPassword = decryptSecret(existing.imap_password_enc);
+        if (!data.smtpPassword && existing.smtp_password_enc) data.smtpPassword = decryptSecret(existing.smtp_password_enc);
+      } catch {
+        // Unreadable saved secret — test with what was typed and let the error show.
+      }
+    }
+  }
 
   const result: { imapError: string | null; smtpError: string | null } = { imapError: null, smtpError: null };
 

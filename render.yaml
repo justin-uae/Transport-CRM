@@ -66,6 +66,19 @@ services:
         sync: false
       - key: WHATSAPP_API_BASE_URL
         sync: false
+      # "meta" or "360dialog" (default when unset) — see lib/whatsapp360.ts
+      - key: WHATSAPP_PROVIDER
+        sync: false
+      - key: META_WHATSAPP_TOKEN
+        sync: false
+      - key: META_WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: META_WHATSAPP_APP_SECRET
+        sync: false
+      - key: META_WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: META_WHATSAPP_BRAND_SLUG
+        sync: false
       - key: OPENAI_API_KEY
         sync: false
       - key: LEADS_INBOX_IMAP_HOST
