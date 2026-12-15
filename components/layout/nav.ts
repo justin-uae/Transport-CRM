@@ -11,7 +11,6 @@ import {
   MessageCircle,
   Phone,
   WalletCards,
-  BadgeDollarSign,
   Clock3,
   BarChart3,
   FolderKanban,
@@ -87,8 +86,6 @@ const WORKSPACE = [PERMISSIONS.GENERAL_WORKSPACE_ACCESS];
 
 export const NAV: NavItem[] = [
   { label: "Control Centre", href: "/dashboard", icon: LayoutDashboard, anyOf: WORKSPACE },
-  // Every salesperson's figures side by side — Master Admin only, not Sales Managers.
-  { label: "Sales", href: "/sales", icon: PoundSterling, group: "sales", masterAdminOnly: true },
   {
     label: "Customer Leads",
     href: "/leads",
@@ -206,13 +203,18 @@ export const NAV: NavItem[] = [
     group: "finance",
     anyOf: [PERMISSIONS.FINANCE_PAY_SUPPLIERS],
   },
+  // In Commissions' old place. Master Admin sees every salesperson; anyone
+  // else who sells sees only their own bookings (app/(staff)/sales/page.tsx).
   {
-    label: "Commissions",
-    href: "/commissions",
-    icon: BadgeDollarSign,
+    label: "Sales",
+    href: "/sales",
+    icon: PoundSterling,
     group: "finance",
-    anyOf: [PERMISSIONS.FINANCE_VIEW_COMMISSIONS],
+    anyOf: [PERMISSIONS.ENQUIRIES_CLAIM_OPEN_LEADS, PERMISSIONS.QUOTES_CREATE],
   },
+  // Commissions — hidden from the sidebar for now. The page keeps its own
+  // finance.view_commissions check. Restore by re-adding (and importing BadgeDollarSign):
+  // { label: "Commissions", href: "/commissions", icon: BadgeDollarSign, group: "finance", anyOf: [PERMISSIONS.FINANCE_VIEW_COMMISSIONS] },
   {
     label: "Card Payment Requests",
     href: "/card-payment-requests",

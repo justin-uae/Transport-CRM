@@ -24,6 +24,8 @@ export interface LeadAssignmentEvent {
     amountGbp?: number;
     reason?: string | null;
     note?: string | null;
+    /** sales_allocation_marked only — see app/(staff)/sales/actions.ts. */
+    summary?: string;
   } | null;
   actor: { full_name: string } | null;
 }
@@ -77,6 +79,10 @@ function describe(e: LeadAssignmentEvent): string {
     }
     case "lead_unmarked_spam":
       return `${actor} restored this lead from Spam`;
+    case "sales_allocation_marked":
+      return `${actor} marked quote ${e.new_value?.quoteNumber ?? ""} as allocated${e.new_value?.summary ? ` — ${e.new_value.summary}` : ""}`;
+    case "sales_allocation_mark_removed":
+      return `${actor} removed the allocated mark from quote ${e.new_value?.quoteNumber ?? ""}`;
     default:
       return `${actor} updated this lead's ownership`;
   }
@@ -117,6 +123,9 @@ function Badge({ action, newValue }: { action: string; newValue: LeadAssignmentE
         {modelLabel ? ` · ${modelLabel}` : ""}
       </span>
     );
+  }
+  if (action.startsWith("sales_allocation_")) {
+    return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Allocation</span>;
   }
   const cardPaymentStyle = CARD_PAYMENT_BADGE_STYLE[action];
   if (cardPaymentStyle) {

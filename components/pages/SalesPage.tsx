@@ -1,15 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Clock3, PoundSterling, Printer, ReceiptText, Wallet, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Clock3, Pencil, PoundSterling, Printer, ReceiptText, TrendingUp, Wallet, X } from "lucide-react";
 import clsx from "clsx";
 import { PageHead } from "@/components/ui/PageHead";
 import { PageGuide } from "@/components/ui/PageGuide";
+import { useToast } from "@/components/ui/Toast";
 import { Panel } from "@/components/ui/Panel";
 import { Kpi } from "@/components/ui/Kpi";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { MarkAllocatedModal } from "@/components/pages/MarkAllocatedModal";
 import { addDays, shortDay, type SalesPeriod, type SalesWindow } from "@/lib/salesPeriod";
 import type { BookingInfo, DepositRow, SaleAllocation, SaleRow, SalesAgent } from "@/lib/salesReport";
 import { MONTH_NAMES } from "@/lib/formatDate";
@@ -23,6 +25,13 @@ const PERIODS: { key: SalesPeriod; label: string }[] = [
 ];
 
 const CARDS_AT_A_TIME = 20;
+
+/** What this viewer may see and do. Sales users get only their own bookings, and margins only with finance.view_profit. */
+export interface SalesViewer {
+  isMasterAdmin: boolean;
+  showMargin: boolean;
+}
+const ViewerContext = createContext<SalesViewer>({ isMasterAdmin: false, showMargin: false });
 
 type AllocationFilter = "all" | "allocated" | "not_allocated";
 
@@ -58,7 +67,19 @@ const JOB_STATUS_NOTE: Record<JobStatus, string> = {
 const numberFormat = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function gbp(amount: number) {
-  return `£${numberFormat.format(amount)}`;
+  return `${amount <= -0.005 ? "-" : ""}£${numberFormat.format(Math.abs(amount))}`;
+}
+
+/** Margin over the sales that have a cost; the percentage is of those same sales without VAT. */
+function marginOf(rows: SaleRow[]) {
+  const known = rows.filter((r) => r.marginGbp != null);
+  const amount = known.reduce((sum, r) => sum + r.marginGbp!, 0);
+  const net = known.reduce((sum, r) => sum + (r.netGbp ?? 0), 0);
+  return { amount, count: known.length, missing: rows.length - known.length, percent: percentOf(amount, net) };
+}
+
+function percentOf(part: number, whole: number) {
+  return whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : "—";
 }
 
 function sumGbp(rows: { gbp: number | null }[]) {
@@ -76,27 +97,46 @@ export function SalesPage({
   anchor,
   today,
   rows,
+  allocatedEarlierSales,
   deposits,
   salesAgents,
   cancelledCount,
+  marksAvailable,
+  companyNames,
+  viewer,
   generatedAt,
 }: {
   window: SalesWindow;
   anchor: string;
   today: string;
   rows: SaleRow[];
+  allocatedEarlierSales: SaleRow[];
   deposits: DepositRow[];
   salesAgents: SalesAgent[];
   cancelledCount: number;
+  marksAvailable: boolean;
+  companyNames: string[];
+  viewer: SalesViewer;
   generatedAt: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  // Phones and tablets only; the table (and so the printout) always has every sale.
-  const [cardLimit, setCardLimit] = useState(CARDS_AT_A_TIME);
 
-  const agentFilter = searchParams.get("agent") ?? "";
+  const notify = useToast();
+  const [marking, setMarking] = useState<SaleRow | null>(null);
+  /** Anything not allocated by a driver in the CRM can be marked (or its mark edited) by hand. */
+  function openMark(sale: SaleRow) {
+    if (!marksAvailable) {
+      notify("Marking needs database update 0120_sales_allocation_marks.sql to be applied first.");
+      return;
+    }
+    setMarking(sale);
+  }
+
+  // Only Master Admin sees other agents, so only Master Admin can filter by one.
+  const agentFilter = viewer.isMasterAdmin ? (searchParams.get("agent") ?? "") : "";
+  const { showMargin } = viewer;
   const allocationFilter: AllocationFilter =
     ALLOCATION_FILTERS.find((f) => f.key === searchParams.get("allocation"))?.key ?? "all";
 
@@ -118,20 +158,32 @@ export function SalesPage({
   const agents = useMemo(() => {
     // Everyone who sells, plus anyone else (a suspended user, an admin) who has something in this period.
     const byId = new Map(salesAgents.map((a) => [a.id, a.name]));
-    for (const r of [...rows, ...deposits]) byId.set(r.agentId, r.agentName);
+    for (const r of [...rows, ...allocatedEarlierSales, ...deposits]) byId.set(r.agentId, r.agentName);
     return [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [rows, deposits, salesAgents]);
+  }, [rows, allocatedEarlierSales, deposits, salesAgents]);
   const agentName = agents.find((a) => a.id === agentFilter)?.name ?? (agentFilter ? "Selected agent" : "All agents");
 
-  const visible = useMemo(
-    () =>
-      rows.filter(
-        (r) =>
-          (!agentFilter || r.agentId === agentFilter) &&
-          (allocationFilter === "all" || isAllocated(r) === (allocationFilter === "allocated")),
-      ),
-    [rows, agentFilter, allocationFilter],
-  );
+  // Sales belong to the day they were paid. Allocations belong to the day the
+  // driver accepted, so an order paid in October and allocated in November is
+  // an October sale and a November allocation.
+  const { visible, allocated, notAllocated, paidEarlier, allocatedLater } = useMemo(() => {
+    const ofAgent = (list: SaleRow[]) => (agentFilter ? list.filter((r) => r.agentId === agentFilter) : list);
+    const sold = ofAgent(rows);
+    const earlier = ofAgent(allocatedEarlierSales);
+    const allocatedHere = [...sold.filter((r) => r.allocatedDay != null && r.allocatedDay <= range.to), ...earlier].sort((a, b) =>
+      b.allocatedDay!.localeCompare(a.allocatedDay!),
+    );
+    const waiting = sold.filter((r) => !isAllocated(r));
+    return {
+      visible: allocationFilter === "allocated" ? allocatedHere : allocationFilter === "not_allocated" ? waiting : sold,
+      allocated: allocationFilter === "not_allocated" ? [] : allocatedHere,
+      notAllocated: allocationFilter === "allocated" ? [] : waiting,
+      paidEarlier: allocationFilter === "not_allocated" ? [] : earlier,
+      allocatedLater: allocationFilter === "all" ? sold.filter((r) => r.allocatedDay != null && r.allocatedDay > range.to) : [],
+    };
+  }, [rows, allocatedEarlierSales, agentFilter, allocationFilter, range.to]);
+  const allocatedView = allocationFilter === "allocated";
+  const saleWord = allocatedView ? "order" : "sale";
 
   // A deposit-only booking can't be dispatched yet, so it never matches "Allocated to driver".
   const visibleDeposits = deposits.filter((d) => (!agentFilter || d.agentId === agentFilter) && allocationFilter !== "allocated");
@@ -145,26 +197,60 @@ export function SalesPage({
 
   const total = sumGbp(visible);
   const netTotal = visible.reduce((sum, r) => sum + (r.netGbp ?? 0), 0);
-  const allocated = visible.filter(isAllocated);
-  const notAllocated = visible.filter((r) => !isAllocated(r));
-  const unconverted = [...visible, ...visibleDeposits].filter((r) => r.gbp == null);
+  const margin = marginOf(visible);
+  const agreedMargin = marginOf(visible.filter((r) => r.marginBasis === "agreed"));
+  const estimatedMargin = marginOf(visible.filter((r) => r.marginBasis === "estimate"));
+  const marginNote = margin.count === 0 ? "No driver costs recorded" : `${margin.percent} of ${plural(margin.count, saleWord)} with a cost`;
+  const unconverted = [...new Set<{ gbp: number | null; currency: string }>([...visible, ...allocated, ...visibleDeposits])].filter((r) => r.gbp == null);
   const convertedCount = visible.filter((r) => r.gbp != null).length;
 
   const byAgent = useMemo(() => {
-    const groups = new Map<string, SaleRow[]>();
-    for (const r of visible) groups.set(r.agentId, [...(groups.get(r.agentId) ?? []), r]);
-    return [...groups.values()]
-      .map((sales) => ({
-        id: sales[0]!.agentId,
-        name: sales[0]!.agentName,
-        count: sales.length,
-        allocated: sales.filter(isAllocated).length,
-        gbp: sumGbp(sales),
-      }))
+    // Includes agents whose only activity here is an order paid earlier and allocated now.
+    const names = new Map([...visible, ...allocated].map((r) => [r.agentId, r.agentName]));
+    return [...names]
+      .map(([id, name]) => {
+        const sales = visible.filter((r) => r.agentId === id);
+        return {
+          id,
+          name,
+          count: sales.length,
+          allocated: allocated.filter((r) => r.agentId === id).length,
+          notAllocated: notAllocated.filter((r) => r.agentId === id).length,
+          gbp: sumGbp(sales),
+          margin: marginOf(sales),
+        };
+      })
       .sort((a, b) => b.gbp - a.gbp);
-  }, [visible]);
+  }, [visible, allocated, notAllocated]);
 
-  const bars = useMemo(() => chartBars(range.days, visible), [range.days, visible]);
+  const bars = useMemo(() => chartBars(range.days, visible, allocatedView), [range.days, visible, allocatedView]);
+
+  const allStats = [
+    {
+      title: allocatedView ? "Value of allocated orders" : "Total sales",
+      value: gbp(total),
+      note: `${gbp(netTotal)} without VAT`,
+      icon: PoundSterling,
+      warn: false,
+    },
+    { title: "Net margin", value: margin.count > 0 ? gbp(margin.amount) : "—", note: marginNote, icon: TrendingUp, warn: margin.amount < 0 },
+    {
+      title: allocatedView ? "Number of orders" : "Number of sales",
+      value: String(visible.length),
+      note: convertedCount > 0 ? `${gbp(total / convertedCount)} average` : "",
+      icon: ReceiptText,
+      warn: false,
+    },
+    {
+      title: "Allocated to driver",
+      value: String(allocated.length),
+      note: `${gbp(sumGbp(allocated))}${paidEarlier.length > 0 ? ` · ${paidEarlier.length} paid earlier` : ""}`,
+      icon: CheckCircle2,
+      warn: false,
+    },
+    { title: "Not allocated", value: String(notAllocated.length), note: gbp(sumGbp(notAllocated)), icon: Clock3, warn: notAllocated.length > 0 },
+  ];
+  const stats = showMargin ? allStats : allStats.filter((s) => s.title !== "Net margin");
 
   function print() {
     // Browsers use the page title as the suggested PDF file name.
@@ -195,6 +281,7 @@ export function SalesPage({
   }
 
   return (
+    <ViewerContext.Provider value={viewer}>
     <div className="print:text-[10px]">
       {/* Only while this page is open, so other pages keep their own print layout. */}
       <style>{"@media print { @page { size: A4 landscape; margin: 10mm; } body { background: #fff; } }"}</style>
@@ -203,12 +290,16 @@ export function SalesPage({
         <PageHead
           eyebrow="Sales"
           title="Sales"
-          text="Every paid booking for the dates you choose, with who sold it and whether a driver is allocated."
+          text={
+            viewer.isMasterAdmin
+              ? "Every paid booking for the dates you choose, with who sold it and whether a driver is allocated."
+              : "Your paid bookings for the dates you choose, and whether a driver is allocated."
+          }
           action={
             <div className="flex flex-wrap gap-2">
               <PageGuide
                 title="Sales"
-                subtitle="Master Admin only. All totals are in GBP."
+                subtitle={viewer.isMasterAdmin ? "Everyone's sales. All totals are in GBP." : "Only bookings that belong to you. All totals are in GBP."}
                 sections={[
                   {
                     heading: "What counts as a sale",
@@ -238,6 +329,16 @@ export function SalesPage({
                     ],
                   },
                   {
+                    heading: "Net margin",
+                    bullets: true,
+                    body: [
+                      "Net margin is the sale without VAT, minus the driver cost. The percentage is the margin divided by the sale without VAT.",
+                      "It uses the cost agreed with the driver. Until every leg has one, it uses the estimated supplier cost from the quote, marked Est. cost.",
+                      "Sales with no cost recorded are left out of the margin, and the page shows how many. They are included once a driver with an agreed cost accepts every leg.",
+                      "Agent commission, card fees and office costs are not taken off.",
+                    ],
+                  },
+                  {
                     heading: "Agents",
                     bullets: true,
                     body: [
@@ -249,16 +350,26 @@ export function SalesPage({
                     heading: "Allocated or not",
                     bullets: true,
                     body: [
-                      "Allocated: a driver or supplier has accepted every leg of the booking.",
+                      "Allocated: a driver or supplier has accepted every leg of the booking. It counts on the day the driver accepted, not the day the customer paid.",
+                      "Example: an order paid in October and allocated in November is an October sale, and is counted as allocated in November. November lists it under Allocated in this month, paid earlier.",
+                      "Because the two dates can differ, Allocated and Not allocated do not always add up to the number of sales.",
                       "Partly allocated: only some legs have a driver. It is counted under Not allocated, because work is still left.",
-                      "Not allocated: nobody has accepted yet, including jobs that are offered and waiting for an answer.",
+                      "Not allocated: sales from these dates that nobody has accepted yet, including jobs that are offered and waiting for an answer.",
+                      "Booked with a company outside the CRM? Click Not allocated to mark it as allocated, with the date, the company and the amount paid. It only marks the Sales report: no driver is offered the job. The mark is noted on the quote's Timeline and the lead's history. Click Allocated (marked) to edit or remove it.",
                     ],
                   },
                   {
                     heading: "Printing",
                     body: ["Print / Save as PDF prints exactly what is selected. To download it, choose Save as PDF in the print window."],
                   },
-                ]}
+                ]
+                  .filter((s) => (showMargin || s.heading !== "Net margin") && (viewer.isMasterAdmin || s.heading !== "Agents"))
+                  .map((s) => ({
+                    ...s,
+                    body: s.body.filter(
+                      (line) => (showMargin || !line.startsWith("Driver cost")) && (viewer.isMasterAdmin || !line.startsWith("Booked with a company outside")),
+                    ),
+                  }))}
               />
               <button
                 type="button"
@@ -330,6 +441,7 @@ export function SalesPage({
               </Link>
             )}
             <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap xl:ml-auto">
+              {viewer.isMasterAdmin && (
               <select
                 aria-label="Agent"
                 value={agentFilter}
@@ -344,6 +456,7 @@ export function SalesPage({
                   </option>
                 ))}
               </select>
+              )}
               <select
                 aria-label="Driver allocation"
                 value={allocationFilter}
@@ -375,7 +488,7 @@ export function SalesPage({
       <div className="mb-4 hidden border-b pb-3 print:block">
         <h1 className="text-xl font-black">Sales report: {range.label}</h1>
         <p className="mt-1">
-          {agentName} · {allocationLabel} · All totals in GBP · Printed from data at {generatedAt}
+          {viewer.isMasterAdmin ? agentName : (agents[0]?.name ?? "Your sales")} · {allocationLabel} · All totals in GBP · Printed from data at {generatedAt}
         </p>
       </div>
 
@@ -388,25 +501,37 @@ export function SalesPage({
         </div>
       )}
 
-      {/* Phones: the same four figures in one compact card. */}
-      <Panel className="grid grid-cols-2 gap-x-3 gap-y-4 sm:hidden print:hidden">
-        <MiniStat title="Total sales" value={gbp(total)} note={`${gbp(netTotal)} without VAT`} />
-        <MiniStat title="Number of sales" value={String(visible.length)} note={convertedCount > 0 ? `${gbp(total / convertedCount)} average` : ""} />
-        <MiniStat title="Allocated to driver" value={String(allocated.length)} note={gbp(sumGbp(allocated))} />
-        <MiniStat title="Not allocated" value={String(notAllocated.length)} note={gbp(sumGbp(notAllocated))} warn={notAllocated.length > 0} />
+      {/* All five on one line. Below 1400px they share one compact card, because separate ones would be too narrow for the amounts. */}
+      <Panel className={clsx("grid grid-cols-2 gap-x-3 gap-y-4 min-[1400px]:hidden print:hidden", stats.length === 5 ? "md:grid-cols-5" : "md:grid-cols-4")}>
+        {stats.map((s, i) => (
+          <div key={s.title} className={clsx("min-w-0", i === 0 && stats.length === 5 && "max-md:col-span-2")}>
+            <MiniStat title={s.title} value={s.value} note={s.note} warn={s.warn} />
+          </div>
+        ))}
       </Panel>
-
-      <div className="hidden gap-4 sm:grid sm:grid-cols-2 xl:grid-cols-4 print:grid print:grid-cols-4 print:gap-2">
-        <Kpi title="Total sales" value={gbp(total)} delta={`${gbp(netTotal)} without VAT`} icon={PoundSterling} />
-        <Kpi
-          title="Number of sales"
-          value={String(visible.length)}
-          delta={convertedCount > 0 ? `${gbp(total / convertedCount)} average` : undefined}
-          icon={ReceiptText}
-        />
-        <Kpi title="Allocated to driver" value={String(allocated.length)} delta={gbp(sumGbp(allocated))} icon={CheckCircle2} />
-        <Kpi title="Not allocated" value={String(notAllocated.length)} delta={gbp(sumGbp(notAllocated))} icon={Clock3} warn={notAllocated.length > 0} />
+      <div className={clsx("hidden gap-4 min-[1400px]:grid print:grid print:gap-2", stats.length === 5 ? "grid-cols-5" : "grid-cols-4")}>
+        {stats.map((s) => (
+          <Kpi key={s.title} title={s.title} value={s.value} delta={s.note} icon={s.icon} warn={s.warn} />
+        ))}
       </div>
+
+      {showMargin && visible.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm shadow-sm print:mt-2 print:py-2 print:text-[10px] print:shadow-none">
+          <b className="flex items-center gap-2">
+            <TrendingUp size={16} className="text-primary-600" />
+            Net margin
+          </b>
+          <span>
+            Agreed driver cost <b>{gbp(agreedMargin.amount)}</b> ({plural(agreedMargin.count, saleWord)})
+          </span>
+          <span>
+            Estimated cost <b>{gbp(estimatedMargin.amount)}</b> ({plural(estimatedMargin.count, saleWord)})
+          </span>
+          {margin.missing > 0 && (
+            <span className="font-semibold text-amber-700">No cost recorded, not included: {plural(margin.missing, "sale")}</span>
+          )}
+        </div>
+      )}
 
       {visibleDeposits.length > 0 && (
         <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm shadow-sm print:mt-2 print:py-2 print:text-[10px] print:shadow-none">
@@ -436,11 +561,12 @@ export function SalesPage({
 
       {bars.length > 1 && visible.length > 0 && (
         <Panel className="mt-5 break-inside-avoid print:mt-3">
-          <h2 className="font-black">Sales per {bars[0]!.unit} (GBP)</h2>
+          <h2 className="font-black">{allocatedView ? "Allocated orders" : "Sales"} per {bars[0]!.unit} (GBP)</h2>
           <SalesBars bars={bars} />
         </Panel>
       )}
 
+      {viewer.isMasterAdmin && (
       <Panel className="mt-5 print:mt-3 print:border-0 print:p-0 print:shadow-none">
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-black">Sales by agent</h2>
@@ -459,15 +585,19 @@ export function SalesPage({
                   <span className="tabular-nums">{gbp(a.gbp)}</span>
                 </span>
                 <span className="mt-0.5 block text-xs text-slate-500">
-                  {plural(a.count, "sale")} · {a.allocated} allocated · {a.count - a.allocated} not allocated
+                  {plural(a.count, "sale")} · {a.allocated} allocated · {a.notAllocated} not allocated
                   {total > 0 && ` · ${((a.gbp / total) * 100).toFixed(1)}%`}
+                </span>
+                <span className="mt-0.5 block text-xs text-slate-500">
+                  Net margin {a.margin.count > 0 ? `${gbp(a.margin.amount)} (${a.margin.percent})` : "—"}
+                  {a.margin.missing > 0 && ` · ${a.margin.missing} without a cost`}
                 </span>
               </button>
             </li>
           ))}
         </ul>
         <div className="mt-3 hidden overflow-x-auto sm:block print:block print:overflow-visible">
-          <table className="w-full min-w-[560px] text-sm print:min-w-0 print:text-[10px] print:leading-tight">
+          <table className="w-full min-w-[680px] text-sm print:min-w-0 print:text-[10px] print:leading-tight">
             <thead>
               <tr className="border-b text-left text-xs text-slate-500 print:text-[9px]">
                 <th className="py-2 pr-3">Agent</th>
@@ -475,7 +605,8 @@ export function SalesPage({
                 <th className="px-3 py-2 text-right">Allocated</th>
                 <th className="px-3 py-2 text-right">Not allocated</th>
                 <th className="px-3 py-2 text-right">Share</th>
-                <th className="py-2 pl-3 text-right">Total (GBP)</th>
+                <th className="px-3 py-2 text-right">Total (GBP)</th>
+                <th className="py-2 pl-3 text-right">Net margin (GBP)</th>
               </tr>
             </thead>
             <tbody className="tabular-nums">
@@ -493,9 +624,15 @@ export function SalesPage({
                   </td>
                   <td className="px-3 text-right">{a.count}</td>
                   <td className="px-3 text-right">{a.allocated}</td>
-                  <td className="px-3 text-right">{a.count - a.allocated}</td>
+                  <td className="px-3 text-right">{a.notAllocated}</td>
                   <td className="px-3 text-right">{total > 0 ? `${((a.gbp / total) * 100).toFixed(1)}%` : "—"}</td>
-                  <td className="pl-3 text-right font-bold">{gbp(a.gbp)}</td>
+                  <td className="px-3 text-right font-bold">{gbp(a.gbp)}</td>
+                  <td className="py-2.5 pl-3 text-right print:py-1">
+                    <b>{a.margin.count > 0 ? gbp(a.margin.amount) : "—"}</b>
+                    <Sub>
+                      {[a.margin.count > 0 && a.margin.percent, a.margin.missing > 0 && `${a.margin.missing} without a cost`].filter(Boolean).join(" · ")}
+                    </Sub>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -503,131 +640,37 @@ export function SalesPage({
         </div>
         {byAgent.length === 0 && <p className="py-6 text-center text-sm text-slate-500">No sales to show.</p>}
       </Panel>
+      )}
 
       <Panel className="mt-5 print:mt-4 print:border-0 print:p-0 print:shadow-none">
-        <h2 className="font-black">All sales</h2>
-        {cancelledCount > 0 && (
+        <h2 className="font-black">{allocatedView ? `Orders allocated in this ${periodWord}` : allocationFilter === "not_allocated" ? "Sales not allocated" : "All sales"}</h2>
+        {allocatedLater.length > 0 && (
+          <p className="mt-1 text-sm text-slate-500 print:text-[10px]">
+            {plural(allocatedLater.length, "sale")} here {allocatedLater.length === 1 ? "was" : "were"} allocated after this {periodWord} and{" "}
+            {allocatedLater.length === 1 ? "counts" : "count"} as allocated on that later date: {allocatedLater.map((r) => r.quoteNumber).join(", ")}.
+          </p>
+        )}
+        {cancelledCount > 0 && !allocatedView && (
           <p className="mt-1 text-sm text-slate-500 print:text-[10px]">
             {plural(cancelledCount, "cancelled booking")} from this {periodWord} not counted (all agents).
           </p>
         )}
-        <div className="mt-3 grid gap-3 md:grid-cols-2 xl:hidden print:hidden">
-          {visible.slice(0, cardLimit).map((r) => (
-            <BookingCard
-              key={r.jobId}
-              booking={r}
-              href={`/dispatch/${r.jobId}`}
-              day={shortDay(r.day)}
-              invoiceNumber={r.invoiceNumber}
-              gbpAmount={r.gbp}
-              currency={r.currency}
-              amount={r.amount}
-            >
-              <span className={clsx("inline-block rounded-full px-2.5 py-1 text-xs font-bold", ALLOCATION_STYLE[r.allocation])}>
-                {ALLOCATION_LABEL[r.allocation]}
-              </span>
-              {r.drivers.length > 0 && <div className="mt-1 font-semibold">{r.drivers.join(", ")}</div>}
-              <Sub>
-                {r.allocation === "partial" ? "Some legs still need a driver" : JOB_STATUS_NOTE[r.jobStatus]}
-                {r.driverCostGbp != null && ` · Driver cost ${gbp(r.driverCostGbp)}`}
-                {r.balanceDue && " · Balance due after edit"}
-              </Sub>
-            </BookingCard>
-          ))}
-        </div>
-        {visible.length > cardLimit && (
-          <button
-            type="button"
-            onClick={() => setCardLimit(cardLimit + CARDS_AT_A_TIME)}
-            className="mt-3 w-full rounded-xl border px-4 py-3 text-sm font-bold text-primary-700 xl:hidden print:hidden"
-          >
-            Show more ({visible.length - cardLimit} left)
-          </button>
-        )}
-        {visible.length > 0 && (
-          <p className="mt-3 flex justify-between gap-3 border-t-2 pt-3 text-sm font-black xl:hidden print:hidden">
-            <span>Total ({plural(visible.length, "sale")})</span>
-            <span className="tabular-nums">{gbp(total)}</span>
-          </p>
-        )}
-        <div className="mt-3 hidden overflow-x-auto xl:block print:block print:overflow-visible">
-          <table className="w-full min-w-[1080px] text-sm print:min-w-0 print:text-[9px] print:leading-tight">
-            <thead>
-              <tr className="border-b text-left text-xs text-slate-500 print:text-[9px]">
-                <th className="py-2 pr-3">Sold on</th>
-                <th className="px-3 py-2">Booking</th>
-                <th className="px-3 py-2">Customer</th>
-                <th className="px-3 py-2">Journey</th>
-                <th className="px-3 py-2">Agent</th>
-                <th className="px-3 py-2">Driver</th>
-                <th className="px-3 py-2 text-right">Driver cost (GBP)</th>
-                <th className="py-2 pl-3 text-right">Sale (GBP)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((r) => (
-                <tr key={r.jobId} className="break-inside-avoid border-b align-top last:border-0">
-                  <td className="whitespace-nowrap py-3 pr-3 print:py-1.5">{shortDay(r.day)}</td>
-                  <td className="whitespace-nowrap px-3 py-3 print:py-1.5">
-                    <Link href={`/dispatch/${r.jobId}`} className="font-bold text-primary-700 hover:underline print:text-slate-800">
-                      {r.quoteNumber}
-                    </Link>
-                    {r.invoiceNumber && <Sub>{r.invoiceNumber}</Sub>}
-                  </td>
-                  <td className="px-3 py-3 print:py-1.5">
-                    {r.customer}
-                    {r.brand && <Sub>{r.brand}</Sub>}
-                  </td>
-                  <td className="max-w-[22rem] px-3 py-3 print:py-1.5">
-                    <Journey booking={r} />
-                  </td>
-                  <td className="px-3 py-3 print:py-1.5">
-                    {r.agentName}
-                    {r.quotedByName && <Sub>Quoted by {r.quotedByName}</Sub>}
-                  </td>
-                  <td className="px-3 py-3 print:py-1.5">
-                    <span
-                      className={clsx(
-                        "inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold print:p-0 print:text-[9px] print:leading-tight",
-                        ALLOCATION_STYLE[r.allocation],
-                      )}
-                    >
-                      {ALLOCATION_LABEL[r.allocation]}
-                    </span>
-                    {r.drivers.length > 0 && <div className="mt-1 font-semibold">{r.drivers.join(", ")}</div>}
-                    <Sub>{r.allocation === "partial" ? "Some legs still need a driver" : JOB_STATUS_NOTE[r.jobStatus]}</Sub>
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums print:py-1.5">
-                    {r.driverCostGbp != null ? gbp(r.driverCostGbp) : "—"}
-                  </td>
-                  <td className="whitespace-nowrap py-3 pl-3 text-right tabular-nums print:py-1.5">
-                    <b>{r.gbp != null ? gbp(r.gbp) : "No rate"}</b>
-                    {r.currency !== "GBP" && (
-                      <Sub>
-                        {r.currency} {numberFormat.format(r.amount)}
-                      </Sub>
-                    )}
-                    {r.balanceDue && <Sub>Balance due after edit</Sub>}
-                  </td>
-                </tr>
-              ))}
-              {/* A last body row, not <tfoot>: browsers repeat a tfoot on every printed page. */}
-              {visible.length > 0 && (
-                <tr className="break-inside-avoid border-t-2 font-black">
-                  <td colSpan={7} className="py-3 pr-3">
-                    Total ({plural(visible.length, "sale")})
-                  </td>
-                  <td className="whitespace-nowrap py-3 pl-3 text-right tabular-nums">{gbp(total)}</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        <SaleList key={`${agentFilter} ${allocationFilter}`} rows={visible} word={saleWord} onMark={openMark} />
         {visible.length === 0 && <p className="py-8 text-center text-sm text-slate-500">No sales match this selection.</p>}
         <p className="mt-3 text-xs text-slate-500 print:text-[9px]">
-          Sale amounts include VAT. Other currencies are converted to GBP at today&apos;s exchange rate.
+          Sale amounts include VAT.{showMargin && " Net margin is the sale without VAT minus the driver cost; sales with no cost are left out."} Other currencies are converted to GBP at today&apos;s exchange rate.
         </p>
       </Panel>
+
+      {allocationFilter === "all" && paidEarlier.length > 0 && (
+        <Panel className="mt-5 print:mt-4 print:border-0 print:p-0 print:shadow-none">
+          <h2 className="font-black">Allocated in this {periodWord}, paid earlier</h2>
+          <p className="mt-1 text-sm text-slate-500 print:text-[10px]">
+            Counted in Allocated to driver. Not in the sales totals here, because they were sales on the day they were paid.
+          </p>
+          <SaleList key={agentFilter} rows={paidEarlier} word="order" onMark={openMark} />
+        </Panel>
+      )}
 
       {visibleDeposits.length > 0 && (
         <Panel className="mt-5 print:mt-4 print:border-0 print:p-0 print:shadow-none">
@@ -716,12 +759,200 @@ export function SalesPage({
           </div>
         </Panel>
       )}
+      {marking && (
+        <MarkAllocatedModal sale={marking} today={today} companyNames={companyNames} onClose={() => setMarking(null)} />
+      )}
     </div>
+    </ViewerContext.Provider>
+  );
+}
+
+/** Cards below 1400px, a table above that and in print, where every row is always included. */
+function SaleList({ rows, word, onMark }: { rows: SaleRow[]; word: string; onMark: (sale: SaleRow) => void }) {
+  const [cardLimit, setCardLimit] = useState(CARDS_AT_A_TIME);
+  const total = sumGbp(rows);
+  const margin = marginOf(rows);
+  const { showMargin } = useContext(ViewerContext);
+
+  return (
+    <>
+      <div className="mt-3 grid gap-3 md:grid-cols-2 min-[1400px]:hidden print:hidden">
+        {rows.slice(0, cardLimit).map((r) => (
+          <BookingCard
+            key={r.jobId}
+            booking={r}
+            href={`/dispatch/${r.jobId}`}
+            day={`Sold ${shortDay(r.day)}`}
+            invoiceNumber={r.invoiceNumber}
+            gbpAmount={r.gbp}
+            currency={r.currency}
+            amount={r.amount}
+          >
+            <AllocationBadge sale={r} onMark={onMark} />
+            {r.allocatedDay && <span className="ml-2 text-xs font-semibold text-slate-600">on {shortDay(r.allocatedDay)}</span>}
+            {r.drivers.length > 0 && <div className="mt-1 font-semibold">{r.drivers.join(", ")}</div>}
+            <Sub>
+              {allocationNote(r)}
+              {showMargin && r.driverCostGbp != null && ` · Driver cost ${gbp(r.driverCostGbp)}`}
+              {r.balanceDue && " · Balance due after edit"}
+            </Sub>
+            {showMargin && (
+              <div className="mt-2 flex justify-between gap-3 border-t pt-2">
+                <span className="text-slate-500">Net margin</span>
+                <div className="text-right tabular-nums">
+                  <Margin sale={r} />
+                </div>
+              </div>
+            )}
+          </BookingCard>
+        ))}
+      </div>
+      {rows.length > cardLimit && (
+        <button
+          type="button"
+          onClick={() => setCardLimit(cardLimit + CARDS_AT_A_TIME)}
+          className="mt-3 w-full rounded-xl border px-4 py-3 text-sm font-bold text-primary-700 min-[1400px]:hidden print:hidden"
+        >
+          Show more ({rows.length - cardLimit} left)
+        </button>
+      )}
+      {rows.length > 0 && (
+        <p className="mt-3 flex justify-between gap-3 border-t-2 pt-3 text-sm font-black min-[1400px]:hidden print:hidden">
+          <span>Total ({plural(rows.length, word)})</span>
+          <span className="text-right tabular-nums">
+            {gbp(total)}
+            {showMargin && margin.count > 0 && <span className="block text-xs font-semibold text-slate-500">Net margin {gbp(margin.amount)}</span>}
+          </span>
+        </p>
+      )}
+      <div className="mt-3 hidden overflow-x-auto min-[1400px]:block print:block print:overflow-visible">
+        <table className="w-full min-w-[960px] text-sm print:min-w-0 print:text-[9px] print:leading-tight">
+          <thead>
+            <tr className="border-b text-left text-xs text-slate-500 print:text-[9px]">
+              <th className="py-2 pr-3">Sold on</th>
+              <th className="px-2 py-2">Allocated on</th>
+              <th className="px-2 py-2">Booking</th>
+              <th className="px-2 py-2">Customer</th>
+              <th className="px-2 py-2">Journey</th>
+              <th className="px-2 py-2">Agent</th>
+              <th className="px-2 py-2">Driver</th>
+              {showMargin && <th className="px-2 py-2 text-right">Driver cost (GBP)</th>}
+              <th className={clsx("py-2 text-right", showMargin ? "px-2" : "pl-3")}>Sale (GBP)</th>
+              {showMargin && <th className="py-2 pl-3 text-right">Net margin (GBP)</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.jobId} className="break-inside-avoid border-b align-top last:border-0">
+                <td className="whitespace-nowrap py-3 pr-3 print:py-1.5">{shortDay(r.day)}</td>
+                <td className="whitespace-nowrap px-2 py-3 print:py-1.5">{r.allocatedDay ? shortDay(r.allocatedDay) : "—"}</td>
+                <td className="whitespace-nowrap px-2 py-3 print:py-1.5">
+                  <Link href={`/dispatch/${r.jobId}`} className="font-bold text-primary-700 hover:underline print:text-slate-800">
+                    {r.quoteNumber}
+                  </Link>
+                  {r.invoiceNumber && <Sub>{r.invoiceNumber}</Sub>}
+                </td>
+                <td className="min-w-[7rem] px-2 py-3 [overflow-wrap:anywhere] print:py-1.5">
+                  {r.customer}
+                  {r.brand && <Sub>{r.brand}</Sub>}
+                </td>
+                <td className="min-w-[11rem] max-w-[22rem] [overflow-wrap:anywhere] px-2 py-3 print:py-1.5">
+                  <Journey booking={r} />
+                </td>
+                <td className="px-2 py-3 print:py-1.5">
+                  {r.agentName}
+                  {r.quotedByName && <Sub>Quoted by {r.quotedByName}</Sub>}
+                </td>
+                <td className="px-2 py-3 print:py-1.5">
+                  <AllocationBadge sale={r} onMark={onMark} />
+                  {r.drivers.length > 0 && <div className="mt-1 font-semibold">{r.drivers.join(", ")}</div>}
+                  <Sub>{allocationNote(r)}</Sub>
+                </td>
+                {showMargin && (
+                  <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums print:py-1.5">
+                    {r.driverCostGbp != null ? gbp(r.driverCostGbp) : "—"}
+                  </td>
+                )}
+                <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums print:py-1.5">
+                  <b>{r.gbp != null ? gbp(r.gbp) : "No rate"}</b>
+                  {r.currency !== "GBP" && (
+                    <Sub>
+                      {r.currency} {numberFormat.format(r.amount)}
+                    </Sub>
+                  )}
+                  {r.balanceDue && <Sub>Balance due after edit</Sub>}
+                </td>
+                {showMargin && (
+                  <td className="whitespace-nowrap py-3 pl-3 text-right tabular-nums print:py-1.5">
+                    <Margin sale={r} />
+                  </td>
+                )}
+              </tr>
+            ))}
+            {/* A last body row, not <tfoot>: browsers repeat a tfoot on every printed page. */}
+            {rows.length > 0 && (
+              <tr className="break-inside-avoid border-t-2 font-black">
+                <td colSpan={showMargin ? 8 : 7} className="py-3 pr-3">
+                  Total ({plural(rows.length, word)})
+                </td>
+                <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">{gbp(total)}</td>
+                {showMargin && <td className="whitespace-nowrap py-3 pl-3 text-right tabular-nums">{margin.count > 0 ? gbp(margin.amount) : "—"}</td>}
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function allocationNote(r: SaleRow) {
+  if (r.markedAllocated) return "Marked by Master Admin";
+  return r.allocation === "partial" ? "Some legs still need a driver" : JOB_STATUS_NOTE[r.jobStatus];
+}
+
+/** A button unless a driver in the CRM has the whole booking: opens Mark as allocated, or edits the mark. */
+function AllocationBadge({ sale, onMark }: { sale: SaleRow; onMark: (sale: SaleRow) => void }) {
+  const className = clsx(
+    "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold print:p-0 print:text-[9px] print:leading-tight",
+    ALLOCATION_STYLE[sale.allocation],
+  );
+  const { isMasterAdmin } = useContext(ViewerContext);
+  const label = sale.markedAllocated ? "Allocated (marked)" : ALLOCATION_LABEL[sale.allocation];
+  // Marking is Master Admin only (the action and the table's RLS check it too).
+  if (!isMasterAdmin || (sale.allocation === "allocated" && !sale.markedAllocated)) return <span className={className}>{label}</span>;
+  return (
+    <button
+      type="button"
+      onClick={() => onMark(sale)}
+      title={sale.markedAllocated ? "Edit or remove the allocated mark" : "Mark as allocated"}
+      className={clsx(className, "ring-1 ring-inset ring-black/10 hover:brightness-95 print:ring-0")}
+    >
+      {label}
+      <Pencil size={11} className="print:hidden" />
+    </button>
   );
 }
 
 function Sub({ children }: { children: React.ReactNode }) {
   return <div className="mt-0.5 text-xs text-slate-500 print:text-[8px] print:leading-tight">{children}</div>;
+}
+
+function Margin({ sale }: { sale: SaleRow }) {
+  if (sale.marginGbp == null) {
+    return (
+      <>
+        —<Sub>{sale.netGbp == null ? "No rate" : "No cost recorded"}</Sub>
+      </>
+    );
+  }
+  return (
+    <>
+      <b className={clsx(sale.marginGbp < 0 && "text-red-600")}>{gbp(sale.marginGbp)}</b>
+      <Sub>{percentOf(sale.marginGbp, sale.netGbp ?? 0)}</Sub>
+      {sale.marginBasis === "estimate" && <Sub>Est. cost {gbp(sale.marginCostGbp!)}</Sub>}
+    </>
+  );
 }
 
 function Journey({ booking }: { booking: BookingInfo }) {
@@ -829,7 +1060,7 @@ interface ChartBar {
 }
 
 /** One bar per day up to a month, per week up to about six months, then per calendar month. */
-function chartBars(days: string[], rows: SaleRow[]): ChartBar[] {
+function chartBars(days: string[], rows: SaleRow[], byAllocatedDay: boolean): ChartBar[] {
   const unit = days.length <= 31 ? "day" : days.length <= 184 ? "week" : "month";
   const groups = new Map<string, string[]>();
   days.forEach((day, i) => {
@@ -841,7 +1072,7 @@ function chartBars(days: string[], rows: SaleRow[]): ChartBar[] {
   const keyByDay = new Map([...groups].flatMap(([key, group]) => group.map((day) => [day, key] as const)));
   const salesByKey = new Map<string, SaleRow[]>();
   for (const r of rows) {
-    const key = keyByDay.get(r.day);
+    const key = keyByDay.get(byAllocatedDay ? (r.allocatedDay ?? r.day) : r.day);
     if (key) salesByKey.set(key, [...(salesByKey.get(key) ?? []), r]);
   }
 

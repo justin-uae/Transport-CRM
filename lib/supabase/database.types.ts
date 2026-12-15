@@ -346,7 +346,9 @@ export type QuoteEventType =
   | "expiry_changed"
   | "price_changed"
   | "special_deal"
-  | "special_deal_auto";
+  | "special_deal_auto"
+  | "allocation_marked"
+  | "allocation_mark_removed";
 
 export interface Customer {
   id: string;
@@ -921,6 +923,25 @@ export interface JobSupplierInvoice {
 export type SupplierAdditionalInvoiceStatus = "submitted" | "approved" | "rejected";
 
 /** Extra-service invoice on top of the main one (0118). Approving it writes a positive job_allocation_adjustments row. */
+/** Master Admin's record that a booking was allocated outside the CRM — Sales report only, no real allocation (0120_sales_allocation_marks.sql). */
+export interface SalesAllocationMark {
+  id: string;
+  tenant_id: string;
+  job_id: string;
+  allocated_on: string;
+  company_name: string;
+  amount: number;
+  currency: string;
+  contact: string | null;
+  vehicle: string | null;
+  reference: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_by: string | null;
+  updated_at: string;
+}
+
 export interface JobSupplierAdditionalInvoice {
   id: string;
   tenant_id: string;
@@ -1368,6 +1389,7 @@ export interface Database {
       job_allocation_offers: Table<JobAllocationOffer>;
       job_supplier_invoices: Table<JobSupplierInvoice>;
       job_supplier_additional_invoices: Table<JobSupplierAdditionalInvoice>;
+      sales_allocation_marks: Table<SalesAllocationMark>;
       supplier_payments: Table<SupplierPayment>;
       supplier_refunds: Table<SupplierRefund>;
       job_rejection_log: Table<JobRejectionLog>;

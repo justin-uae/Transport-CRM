@@ -57,4 +57,6 @@ export const QUOTE_EVENT_LABEL: Record<QuoteEventType, string> = {
   price_changed: "Price changed",
   special_deal: "Today’s Special Deal applied",
   special_deal_auto: "Automatic discount (customer said too expensive)",
+  allocation_marked: "Marked as allocated (Sales report)",
+  allocation_mark_removed: "Allocated mark removed (Sales report)",
 };

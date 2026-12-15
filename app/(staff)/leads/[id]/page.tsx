@@ -132,6 +132,8 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
             "ai_quote_created_manual_lead",
             "lead_marked_spam",
             "lead_unmarked_spam",
+            "sales_allocation_marked",
+            "sales_allocation_mark_removed",
           ])
           .order("created_at", { ascending: false })
       ).data ?? [])
