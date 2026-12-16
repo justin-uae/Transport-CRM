@@ -21,6 +21,8 @@ const EMAIL_HEADLINES: Record<EmailTemplateKey, string> = {
   job_reapproval_rejected: "Job rejected",
   card_payment_override_requested: "Approval needed",
   card_payment_override_decided: "Request decided",
+  leave_requested: "Leave request",
+  leave_decided: "Leave request decided",
   quote_reminder_1: "Your quote is waiting",
   quote_reminder_2: "Still thinking it over?",
   quote_reminder_3: "Can we help?",

@@ -25,6 +25,7 @@ import {
   Settings,
   CreditCard,
   PoundSterling,
+  Plane,
   type LucideIcon,
 } from "lucide-react";
 import { PERMISSIONS, type PermissionKey } from "@/lib/permissionKeys";
@@ -229,6 +230,10 @@ export const NAV: NavItem[] = [
     masterAdminOnly: true,
   },
   { label: "Attendance", href: "/attendance", icon: Clock3, group: "people", anyOf: WORKSPACE },
+  // Every staff member asks for time off here; only the Master Admin
+  // approves (app/(staff)/leave). No anyOf on purpose: Finance Manager
+  // (no general.workspace_access) takes leave too.
+  { label: "Leave", href: "/leave", icon: Plane, group: "people" },
   { label: "KPIs & Targets", href: "/kpis", icon: Target, group: "people", anyOf: WORKSPACE },
   {
     label: "Business Intelligence",

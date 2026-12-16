@@ -942,6 +942,41 @@ export interface SalesAllocationMark {
   updated_at: string;
 }
 
+export type LeaveType = "annual" | "sick" | "unpaid" | "compassionate" | "other";
+export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
+export type LeaveDayPart = "full" | "am" | "pm";
+
+/** A staff time-off request; only the Master Admin decides it (0121_leave_requests.sql). */
+export interface LeaveRequest {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  leave_type: LeaveType;
+  start_date: string;
+  end_date: string;
+  day_part: LeaveDayPart;
+  days: number;
+  reason: string | null;
+  status: LeaveStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  cancelled_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Annual-leave days for one person in one calendar year; no row = DEFAULT_ANNUAL_ALLOWANCE (lib/leave.ts). */
+export interface LeaveAllowance {
+  tenant_id: string;
+  user_id: string;
+  year: number;
+  annual_days: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
 export interface JobSupplierAdditionalInvoice {
   id: string;
   tenant_id: string;
@@ -1390,6 +1425,8 @@ export interface Database {
       job_supplier_invoices: Table<JobSupplierInvoice>;
       job_supplier_additional_invoices: Table<JobSupplierAdditionalInvoice>;
       sales_allocation_marks: Table<SalesAllocationMark>;
+      leave_requests: Table<LeaveRequest>;
+      leave_allowances: Table<LeaveAllowance>;
       supplier_payments: Table<SupplierPayment>;
       supplier_refunds: Table<SupplierRefund>;
       job_rejection_log: Table<JobRejectionLog>;

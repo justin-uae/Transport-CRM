@@ -72,6 +72,9 @@ export async function getNavCounts(
       ),
     "/card-payment-requests": () =>
       countOf(count("card_payment_override_requests").eq("tenant_id", profile.tenant_id).eq("status", "pending")),
+    // Leave requests waiting on the Master Admin; nobody else decides them.
+    "/leave": () =>
+      profile.is_master_admin ? countOf(count("leave_requests").eq("tenant_id", profile.tenant_id).eq("status", "pending")) : Promise.resolve(0),
   };
 
   const hrefs = Object.keys(definitions).filter((href) => visibleHrefs.includes(href));

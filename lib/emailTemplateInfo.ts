@@ -28,7 +28,9 @@ export type EmailTemplateKey =
   | "quote_reminder_5"
   | "quote_payment_reminder"
   | "quote_accepted_customer"
-  | "quote_updated";
+  | "quote_updated"
+  | "leave_requested"
+  | "leave_decided";
 
 /** Friendly labels + the {{variable}} tokens each template supports — shown as an editing hint in Email Centre -> Templates. */
 export const EMAIL_TEMPLATE_INFO: Record<EmailTemplateKey, { label: string; description: string; variables: string[] }> = {
@@ -172,5 +174,15 @@ export const EMAIL_TEMPLATE_INFO: Record<EmailTemplateKey, { label: string; desc
     label: "Quote updated",
     description: "Sent to the customer when staff use Edit Booking on a quote they've been sent but not accepted yet (new itinerary, notes or price). Same quote number and link, so it replaces the earlier version instead of adding a new quote. No price, like the quote email.",
     variables: ["customer_name", "quote_number", "brand_name", "reason", "changes_summary", "link"],
+  },
+  leave_requested: {
+    label: "Leave request (to Master Admin)",
+    description: "Sent to every Master Admin when a staff member asks for time off on the Leave page.",
+    variables: ["admin_name", "staff_name", "leave_type", "dates", "days", "reason", "link"],
+  },
+  leave_decided: {
+    label: "Leave request decided",
+    description: "Sent to the staff member once the Master Admin approves or rejects their leave request.",
+    variables: ["staff_name", "leave_type", "dates", "days", "decision", "decided_by", "decision_note", "link"],
   },
 };
