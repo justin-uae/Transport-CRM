@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { StaffShell } from "@/components/layout/StaffShell";
 import { computeVisibleHrefs } from "@/components/layout/nav";
 import { getEventsSince, startOfTodayIso, deriveAttendanceState } from "@/lib/attendance";
+import { getWhatsAppOutage } from "@/lib/whatsappOutage";
 import { getNavCounts } from "@/lib/navCounts";
 
 /** Only ever reads the two display fields out of the cookie loginAsUserAction sets — never the return token itself, which stays server-only. */
@@ -47,16 +48,27 @@ export default async function StaffLayout({
   // Sidebar filter its own client-side NAV import by that list.
   const visibleHrefs = computeVisibleHrefs(granted, profile.is_master_admin);
   // Sidebar badge numbers, scoped to this user and only for items they can see (lib/navCounts.ts).
-  const navCounts = await getNavCounts(supabase, profile, visibleHrefs);
+  const [navCounts, outage] = await Promise.all([
+    getNavCounts(supabase, profile, visibleHrefs),
+    getWhatsAppOutage(supabase, profile.tenant_id),
+  ]);
+  // The outage banner is for whoever answers WhatsApp: the Master Admin and
+  // anyone who can open the WhatsApp inbox (same gate as its nav item).
+  const handlesWhatsApp = profile.is_master_admin || granted.has(PERMISSIONS.ENQUIRIES_CLAIM_OPEN_LEADS);
+  const whatsappOutage = outage.enabled && handlesWhatsApp ? { note: outage.note, canManage: profile.is_master_admin } : null;
+  // WhatsApp popups go to sales users only (Master Admin already sees every
+  // chat): during takeover hours, and at any hour while the outage notice is
+  // on, because the AI is paused then and every message needs a person.
+  const whatsappAlertsTenantId =
+    !profile.is_master_admin &&
+    (tenantSettings?.whatsapp_takeover_enabled || outage.enabled) &&
+    granted.has(PERMISSIONS.ENQUIRIES_CLAIM_OPEN_LEADS)
+      ? profile.tenant_id
+      : null;
   const canSeeSettings = ADMIN_SURFACE_PERMISSIONS.some((key) => granted.has(key));
   const canCreateQuote = granted.has(PERMISSIONS.QUOTES_CREATE);
   const canAddLead = granted.has(PERMISSIONS.ENQUIRIES_ADD);
   const initialAttendance = deriveAttendanceState(todaysAttendanceEvents);
-  // WhatsApp "take over" popups go to sales users only (Master Admin already sees every chat).
-  const whatsappAlertsTenantId =
-    !profile.is_master_admin && tenantSettings?.whatsapp_takeover_enabled && granted.has(PERMISSIONS.ENQUIRIES_CLAIM_OPEN_LEADS)
-      ? profile.tenant_id
-      : null;
   // Sales Users must be clocked in to use the system; being on a break still counts as clocked in.
   const requiresClockIn =
     !profile.is_master_admin &&
@@ -78,6 +90,9 @@ export default async function StaffLayout({
       impersonation={impersonation}
       navCounts={navCounts}
       whatsappAlertsTenantId={whatsappAlertsTenantId}
+      whatsappOutage={whatsappOutage}
+      whatsappAlertsOutage={outage.enabled}
+      userId={profile.id}
     >
       {children}
     </StaffShell>

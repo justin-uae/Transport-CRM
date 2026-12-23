@@ -3,6 +3,7 @@ import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { landingHrefForProfile } from "@/lib/landing";
+import { getWhatsAppOutage } from "@/lib/whatsappOutage";
 import { getAssignableSalesUsers } from "@/lib/leadAssignees";
 import { CONVERSATION_PAGE_SIZE, toConversationSummary } from "@/lib/whatsappInbox";
 import { listInboxConversations, loadInboxThread, type InboxViewer } from "@/lib/whatsappConversations";
@@ -54,8 +55,11 @@ export default async function WhatsAppPage({ searchParams }: { searchParams: Pro
   let initialThread: WhatsAppMessageRow[] = [];
   if (firstWaId) initialThread = (await loadInboxThread(admin, profile.tenant_id, firstWaId)).messages;
 
+  const outage = await getWhatsAppOutage(supabase, profile.tenant_id);
+
   return (
     <WhatsAppInboxPage
+      outage={outage.enabled}
       tenantId={profile.tenant_id}
       currentUserId={profile.id}
       isMasterAdmin={profile.is_master_admin}

@@ -48,6 +48,11 @@ export interface Tenant {
   /** ISO weekdays, 1 = Monday ... 7 = Sunday. */
   whatsapp_takeover_days: number[];
   whatsapp_takeover_timezone: string;
+  /** Settings -> WhatsApp Outage Notice (Master Admin): while true, staff who handle WhatsApp see a banner to reply from their own WhatsApp because CRM replies aren't being delivered. Notice only. See 0122_whatsapp_outage_notice.sql. */
+  whatsapp_outage_enabled: boolean;
+  whatsapp_outage_note: string | null;
+  whatsapp_outage_since: string | null;
+  whatsapp_outage_set_by: string | null;
   /** Special Deals (0114_special_deals.sql) — automatic discount when a customer rejects a quote as "Too expensive". */
   special_deal_auto_enabled: boolean;
   special_deal_auto_percent: number;

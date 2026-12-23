@@ -8,6 +8,7 @@ import { AttendanceProvider } from "../ui/AttendanceState";
 import { ClockInGate } from "./ClockInGate";
 import { ImpersonationBanner } from "./ImpersonationBanner";
 import { WhatsAppTakeoverAlerts } from "./WhatsAppTakeoverAlerts";
+import { WhatsAppOutageBanner } from "./WhatsAppOutageBanner";
 import type { Brand } from "@/lib/supabase/database.types";
 import type { AttendanceState } from "@/lib/attendanceState";
 
@@ -25,6 +26,9 @@ export function StaffShell({
   impersonation,
   navCounts,
   whatsappAlertsTenantId,
+  whatsappOutage,
+  whatsappAlertsOutage,
+  userId,
   children,
 }: {
   userName: string;
@@ -42,6 +46,11 @@ export function StaffShell({
   navCounts: Record<string, number>;
   /** Set for sales users when WhatsApp takeover is switched on — mounts the new-message popup. */
   whatsappAlertsTenantId: string | null;
+  /** Set while the Master Admin's WhatsApp outage notice is on, for staff who handle WhatsApp (lib/whatsappOutage.ts). */
+  whatsappOutage: { note: string | null; canManage: boolean } | null;
+  /** The outage notice is on: popups also cover the user's own chats, and say the AI is paused. */
+  whatsappAlertsOutage: boolean;
+  userId: string;
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -63,6 +72,7 @@ export function StaffShell({
             />
           </div>
           <main className="lg:pl-72 print:pl-0">
+            {whatsappOutage && <WhatsAppOutageBanner note={whatsappOutage.note} canManage={whatsappOutage.canManage} />}
             <div className="contents print:hidden">
               <Header
                 onOpenMobile={() => setMobileOpen(true)}
@@ -78,7 +88,7 @@ export function StaffShell({
               {children}
             </div>
           </main>
-          {whatsappAlertsTenantId && !locked && <WhatsAppTakeoverAlerts tenantId={whatsappAlertsTenantId} />}
+          {whatsappAlertsTenantId && !locked && <WhatsAppTakeoverAlerts tenantId={whatsappAlertsTenantId} userId={userId} outage={whatsappAlertsOutage} />}
         </div>
       </AttendanceProvider>
     </ToastProvider>

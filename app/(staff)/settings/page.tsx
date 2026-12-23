@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Users, ShieldCheck, Building2, History, Bot, Cpu, BellRing, MessageCircle, Tag } from "lucide-react";
+import { Users, ShieldCheck, Building2, History, Bot, Cpu, BellRing, MessageCircle, Tag, TriangleAlert } from "lucide-react";
 import { Panel } from "@/components/ui/Panel";
 import { PageHead } from "@/components/ui/PageHead";
 import { PageGuide } from "@/components/ui/PageGuide";
@@ -38,6 +38,12 @@ const MASTER_ADMIN_CARDS = [
     href: "/settings/whatsapp-takeover",
     icon: MessageCircle,
     text: "Set the hours when sales users get a popup for new WhatsApp messages and can take chats over from the AI.",
+  },
+  {
+    label: "WhatsApp Outage Notice",
+    href: "/settings/whatsapp-outage",
+    icon: TriangleAlert,
+    text: "When WhatsApp replies from the CRM aren't reaching customers, pause the AI and show the team a banner to reply from their own WhatsApp.",
   },
   {
     label: "Special Deals",

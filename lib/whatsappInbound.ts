@@ -15,6 +15,7 @@ import {
 import { createAndSendQuote, getAiProfileId, LEAD_FOR_SWEEP_COLUMNS, type LeadForSweep } from "@/lib/aiAutoQuote";
 import { getAiModelSetting } from "@/lib/aiProviders";
 import { touchConversationOnInbound } from "@/lib/whatsappConversations";
+import { isWhatsAppOutageOn } from "@/lib/whatsappOutage";
 import { leadGeoFields } from "@/lib/geoLocate";
 
 // Inbound WhatsApp -> AI intake -> lead creation. Shared by both webhook
@@ -366,6 +367,13 @@ async function handleInboundMessage(admin: AdminClient, brand: WhatsAppBrand, wa
     preview: inboundText,
   });
   if (conversation?.ai_paused) return;
+
+  // While the Master Admin's WhatsApp outage notice is on, CRM replies can't
+  // reach customers, so the AI doesn't answer at all (no reply, no "sorry"
+  // fallback, no lead or auto-quote from the chat). The message is already
+  // logged above for staff, who reply from their own WhatsApp. Turning the
+  // notice off brings the AI back. See 0122_whatsapp_outage_notice.sql.
+  if (await isWhatsAppOutageOn(admin, brand.tenant_id)) return;
 
   const aiModel = await getAiModelSetting(admin, brand.tenant_id, "whatsapp_intake");
 

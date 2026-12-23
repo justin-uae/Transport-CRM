@@ -9,6 +9,8 @@ import { PageHead } from "@/components/ui/PageHead";
 import { PageGuide } from "@/components/ui/PageGuide";
 import { WhatsAppDiagram } from "@/components/ui/guide-diagrams/WhatsAppDiagram";
 import { useToast } from "@/components/ui/Toast";
+import { whatsAppDigits } from "@/components/ui/WhatsAppLink";
+import { WHATSAPP_OUTAGE_TEXT, WHATSAPP_OUTAGE_TITLE } from "@/lib/whatsappOutageText";
 import { formatDateTime } from "@/lib/formatDate";
 import {
   sendWhatsAppReplyAction,
@@ -64,6 +66,7 @@ export function WhatsAppInboxPage({
   conversations: initialConversations,
   initialSelectedWaId,
   initialThread,
+  outage = false,
 }: {
   tenantId: string;
   currentUserId: string;
@@ -74,6 +77,8 @@ export function WhatsAppInboxPage({
   conversations: ConversationSummary[];
   initialSelectedWaId: string | null;
   initialThread: WhatsAppMessageRow[];
+  /** The Master Admin's WhatsApp outage notice is on: CRM replies aren't reaching customers (lib/whatsappOutage.ts). */
+  outage?: boolean;
 }) {
   const notify = useToast();
   const router = useRouter();
@@ -383,7 +388,11 @@ export function WhatsAppInboxPage({
                   <div className="truncate font-bold text-slate-800">{selected.name}</div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
                     <span>{selected.phone}</span>
-                    {selected.aiPaused ? (
+                    {outage && !selected.aiPaused ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 font-bold text-red-700">
+                        <Bot size={11} /> AI paused · WhatsApp down
+                      </span>
+                    ) : selected.aiPaused ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-bold text-amber-700">
                         <UserRound size={11} /> Human reply · AI paused
                       </span>
@@ -401,6 +410,16 @@ export function WhatsAppInboxPage({
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {outage && whatsAppDigits(selected.waId) && (
+                    <a
+                      href={`https://wa.me/${whatsAppDigits(selected.waId)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1ebe5b]"
+                    >
+                      Open in WhatsApp
+                    </a>
+                  )}
                   {isMasterAdmin && (
                     <select
                       value={selected.ownerId ?? ""}
@@ -481,6 +500,24 @@ export function WhatsAppInboxPage({
                 })}
                 <div ref={bottomRef} />
               </div>
+              {outage && (
+                <div className="flex gap-2 border-t border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+                  <TriangleAlert size={15} className="mt-0.5 shrink-0" />
+                  <div>
+                    <b>{WHATSAPP_OUTAGE_TITLE}</b> {WHATSAPP_OUTAGE_TEXT}{" "}
+                    {whatsAppDigits(selected.waId) && (
+                      <a
+                        href={`https://wa.me/${whatsAppDigits(selected.waId)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-bold underline"
+                      >
+                        Reply to {selected.phone} on WhatsApp
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="flex items-end gap-2 border-t border-slate-100 p-3">
                 <textarea
                   value={reply}
